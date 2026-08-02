@@ -1,8 +1,7 @@
 const express = require('express');
 const cors = require('cors');
-const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 
 const app = express();
 const PORT = process.env.PORT || 8086;
@@ -11,51 +10,53 @@ const PORT = process.env.PORT || 8086;
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
-// Ensure DB directory exists
-const DATA_DIR = path.join(__dirname, 'data');
-if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+// MongoDB Connection
+const MONGODB_URI = process.env.MONGODB_URI;
+
+if (MONGODB_URI) {
+    mongoose.connect(MONGODB_URI)
+        .then(() => console.log('Conectado ao MongoDB'))
+        .catch(err => console.error('Erro ao conectar ao MongoDB:', err));
+} else {
+    console.warn('Aviso: MONGODB_URI não está definido nas variáveis de ambiente.');
 }
 
-// User DB File
-const FILE_USERS = path.join(DATA_DIR, 'users.json');
-if (!fs.existsSync(FILE_USERS)) {
-    fs.writeFileSync(FILE_USERS, JSON.stringify([]), 'utf8');
-}
+// Mongoose Schemas & Models
+const UserSchema = new mongoose.Schema({
+    id: { type: String, required: true, unique: true },
+    username: { type: String, required: true },
+    passwordHash: { type: String, required: true },
+    salt: { type: String, required: true },
+    createdAt: { type: String, required: true }
+});
+const User = mongoose.model('User', UserSchema);
 
-// Notifications DB File
-const FILE_NOTIFICATIONS = path.join(DATA_DIR, 'notifications.json');
-if (!fs.existsSync(FILE_NOTIFICATIONS)) {
-    fs.writeFileSync(FILE_NOTIFICATIONS, JSON.stringify([]), 'utf8');
-}
+const SessionSchema = new mongoose.Schema({
+    token: { type: String, required: true, unique: true },
+    userId: { type: String, required: true },
+    username: { type: String, required: true },
+    createdAt: { type: Date, default: Date.now, expires: 86400 } // 24h expiração
+});
+const Session = mongoose.model('Session', SessionSchema);
 
-// In-Memory Sessions (Token -> User Info)
-// For production, this could be saved in a database, but in-memory is standard and clean.
-const SESSIONS = {};
+const NotificationSchema = new mongoose.Schema({
+    id: { type: String, required: true, unique: true },
+    senderId: String,
+    senderUsername: String,
+    receiverId: String,
+    message: String,
+    isRead: Boolean,
+    createdAt: String
+});
+const Notification = mongoose.model('Notification', NotificationSchema);
 
-// Helper functions for reading/writing JSON files safely
-function readJSON(filePath) {
-    try {
-        if (!fs.existsSync(filePath)) {
-            return [];
-        }
-        const content = fs.readFileSync(filePath, 'utf8');
-        return JSON.parse(content);
-    } catch (e) {
-        console.error(`Error reading ${filePath}:`, e);
-        return [];
-    }
-}
-
-function writeJSON(filePath, data) {
-    try {
-        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
-        return true;
-    } catch (e) {
-        console.error(`Error writing ${filePath}:`, e);
-        return false;
-    }
-}
+const DataArraySchema = new mongoose.Schema({
+    userId: { type: String, required: true, unique: true },
+    data: { type: Array, default: [] }
+});
+const Finance = mongoose.model('Finance', DataArraySchema);
+const Accounts = mongoose.model('Accounts', DataArraySchema);
+const Customers = mongoose.model('Customers', DataArraySchema);
 
 // Cryptography Helpers
 function hashPassword(password, salt) {
@@ -66,69 +67,28 @@ function generateToken() {
     return crypto.randomBytes(32).toString('hex');
 }
 
-// Pre-register Arthur C and migrate global database files
-const arthurUsername = 'Arthur C';
-const arthurPassword = 'Mhydws.77';
-const cleanArthur = arthurUsername.toLowerCase();
-let users = readJSON(FILE_USERS);
-let arthurExists = users.some(u => u.username.toLowerCase() === cleanArthur);
-
-if (!arthurExists) {
-    const salt = crypto.randomBytes(16).toString('hex');
-    const passwordHash = hashPassword(arthurPassword, salt);
-    const arthurId = crypto.randomUUID();
-    const arthurUser = {
-        id: arthurId,
-        username: arthurUsername,
-        passwordHash,
-        salt,
-        createdAt: new Date().toISOString()
-    };
-    users.push(arthurUser);
-    writeJSON(FILE_USERS, users);
-    console.log(`Pre-registered user: ${arthurUsername}`);
-
-    // Migrate old global data to Arthur C's new user-isolated files
-    const globalFinance = path.join(DATA_DIR, 'finance_transactions.json');
-    const globalAccounts = path.join(DATA_DIR, 'streaming_accounts.json');
-    const globalCustomers = path.join(DATA_DIR, 'streaming_customers.json');
-
-    const arthurFinance = path.join(DATA_DIR, `user_${arthurId}_finance.json`);
-    const arthurAccounts = path.join(DATA_DIR, `user_${arthurId}_accounts.json`);
-    const arthurCustomers = path.join(DATA_DIR, `user_${arthurId}_customers.json`);
-
-    if (fs.existsSync(globalFinance)) {
-        fs.copyFileSync(globalFinance, arthurFinance);
-        console.log(`Migrated global finance data to user: ${arthurUsername}`);
-    }
-    if (fs.existsSync(globalAccounts)) {
-        fs.copyFileSync(globalAccounts, arthurAccounts);
-        console.log(`Migrated global accounts data to user: ${arthurUsername}`);
-    }
-    if (fs.existsSync(globalCustomers)) {
-        fs.copyFileSync(globalCustomers, arthurCustomers);
-        console.log(`Migrated global customers data to user: ${arthurUsername}`);
-    }
-}
-
 // Authentication Middleware
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
         return res.status(401).json({ error: 'Acesso negado. Token não fornecido.' });
     }
 
     const token = authHeader.split(' ')[1];
-    const session = SESSIONS[token];
 
-    if (!session) {
-        return res.status(401).json({ error: 'Sessão expirada ou token inválido. Faça login novamente.' });
+    try {
+        const session = await Session.findOne({ token });
+        if (!session) {
+            return res.status(401).json({ error: 'Sessão expirada ou token inválido. Faça login novamente.' });
+        }
+
+        req.userId = session.userId;
+        req.username = session.username;
+        next();
+    } catch (e) {
+        console.error('Auth error:', e);
+        return res.status(500).json({ error: 'Erro interno de autenticação.' });
     }
-
-    // Attach user info to request
-    req.userId = session.userId;
-    req.username = session.username;
-    next();
 }
 
 // ==================================================
@@ -136,7 +96,7 @@ function requireAuth(req, res, next) {
 // ==================================================
 
 // 1. Register User
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', async (req, res) => {
     const { username, password } = req.body;
 
     if (!username || !password) {
@@ -152,35 +112,34 @@ app.post('/api/auth/register', (req, res) => {
         return res.status(400).json({ error: 'A senha deve ter pelo menos 4 caracteres.' });
     }
 
-    const users = readJSON(FILE_USERS);
-    const userExists = users.some(u => u.username.toLowerCase() === cleanUsername);
+    try {
+        // Verificar se usuário existe usando regex case-insensitive
+        const existingUser = await User.findOne({ username: { $regex: new RegExp('^' + cleanUsername + '$', 'i') } });
+        if (existingUser) {
+            return res.status(409).json({ error: 'Este nome de usuário já está em uso.' });
+        }
 
-    if (userExists) {
-        return res.status(409).json({ error: 'Este nome de usuário já está em uso.' });
-    }
+        const salt = crypto.randomBytes(16).toString('hex');
+        const passwordHash = hashPassword(password, salt);
 
-    // Hash password with salt
-    const salt = crypto.randomBytes(16).toString('hex');
-    const passwordHash = hashPassword(password, salt);
+        const newUser = new User({
+            id: crypto.randomUUID(),
+            username: username.trim(),
+            passwordHash,
+            salt,
+            createdAt: new Date().toISOString()
+        });
 
-    const newUser = {
-        id: crypto.randomUUID(),
-        username: username.trim(), // Keep original casing
-        passwordHash,
-        salt,
-        createdAt: new Date().toISOString()
-    };
-
-    users.push(newUser);
-    if (writeJSON(FILE_USERS, users)) {
+        await newUser.save();
         res.status(201).json({ success: true, message: 'Usuário cadastrado com sucesso.' });
-    } else {
+    } catch (error) {
+        console.error('Register error:', error);
         res.status(500).json({ error: 'Erro ao salvar novo usuário no banco de dados.' });
     }
 });
 
 // 2. Login User
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
     const { username, password } = req.body;
 
     if (!username || !password) {
@@ -188,57 +147,65 @@ app.post('/api/auth/login', (req, res) => {
     }
 
     const cleanUsername = username.trim().toLowerCase();
-    const users = readJSON(FILE_USERS);
-    const user = users.find(u => u.username.toLowerCase() === cleanUsername);
 
-    if (!user) {
-        return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
+    try {
+        const user = await User.findOne({ username: { $regex: new RegExp('^' + cleanUsername + '$', 'i') } });
+        if (!user) {
+            return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
+        }
+
+        const verifiedHash = hashPassword(password, user.salt);
+        if (verifiedHash !== user.passwordHash) {
+            return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
+        }
+
+        const token = generateToken();
+        const session = new Session({
+            token,
+            userId: user.id,
+            username: user.username
+        });
+        await session.save();
+
+        res.json({
+            success: true,
+            token,
+            username: user.username
+        });
+    } catch (error) {
+        console.error('Login error:', error);
+        res.status(500).json({ error: 'Erro interno no login.' });
     }
-
-    // Verify hash
-    const verifiedHash = hashPassword(password, user.salt);
-    if (verifiedHash !== user.passwordHash) {
-        return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
-    }
-
-    // Generate session token
-    const token = generateToken();
-    SESSIONS[token] = {
-        userId: user.id,
-        username: user.username,
-        createdAt: Date.now()
-    };
-
-    res.json({
-        success: true,
-        token,
-        username: user.username
-    });
 });
 
 // ==================================================
 // DATA API ROUTES (Isolated per User)
 // ==================================================
 
-// Helper to get user specific database path
-function getUserFilePath(userId, type) {
-    return path.join(DATA_DIR, `user_${userId}_${type}.json`);
-}
-
 // 1. Finance Transactions
-app.get('/api/finance/transactions', requireAuth, (req, res) => {
-    const filePath = getUserFilePath(req.userId, 'finance');
-    res.json(readJSON(filePath));
+app.get('/api/finance/transactions', requireAuth, async (req, res) => {
+    try {
+        const doc = await Finance.findOne({ userId: req.userId });
+        res.json(doc ? doc.data : []);
+    } catch (e) {
+        console.error(e);
+        res.status(500).json({ error: 'Erro ao buscar transações financeiras.' });
+    }
 });
 
-app.post('/api/finance/transactions', requireAuth, (req, res) => {
+app.post('/api/finance/transactions', requireAuth, async (req, res) => {
     const data = req.body;
     if (Array.isArray(data)) {
-        const filePath = getUserFilePath(req.userId, 'finance');
-        if (writeJSON(filePath, data)) {
+        try {
+            await Finance.findOneAndUpdate(
+                { userId: req.userId },
+                { data: data },
+                { upsert: true }
+            );
             res.json({ success: true, count: data.length });
-        } else {
-            res.status(500).json({ error: 'Failed to write user finance database file.' });
+        } catch (e) {
+            console.error(e);
+            res.status(500).json({ error: 'Erro ao salvar transações financeiras.' });
         }
     } else {
         res.status(400).json({ error: 'Data must be an array of transactions.' });
@@ -246,19 +213,29 @@ app.post('/api/finance/transactions', requireAuth, (req, res) => {
 });
 
 // 2. Streaming Accounts
-app.get('/api/streaming/accounts', requireAuth, (req, res) => {
-    const filePath = getUserFilePath(req.userId, 'accounts');
-    res.json(readJSON(filePath));
+app.get('/api/streaming/accounts', requireAuth, async (req, res) => {
+    try {
+        const doc = await Accounts.findOne({ userId: req.userId });
+        res.json(doc ? doc.data : []);
+    } catch (e) {
+        console.error(e);
+        res.status(500).json({ error: 'Erro ao buscar contas de streaming.' });
+    }
 });
 
-app.post('/api/streaming/accounts', requireAuth, (req, res) => {
+app.post('/api/streaming/accounts', requireAuth, async (req, res) => {
     const data = req.body;
     if (Array.isArray(data)) {
-        const filePath = getUserFilePath(req.userId, 'accounts');
-        if (writeJSON(filePath, data)) {
+        try {
+            await Accounts.findOneAndUpdate(
+                { userId: req.userId },
+                { data: data },
+                { upsert: true }
+            );
             res.json({ success: true, count: data.length });
-        } else {
-            res.status(500).json({ error: 'Failed to write user accounts database file.' });
+        } catch (e) {
+            console.error(e);
+            res.status(500).json({ error: 'Erro ao salvar contas de streaming.' });
         }
     } else {
         res.status(400).json({ error: 'Data must be an array of accounts.' });
@@ -266,19 +243,29 @@ app.post('/api/streaming/accounts', requireAuth, (req, res) => {
 });
 
 // 3. Streaming Customers
-app.get('/api/streaming/customers', requireAuth, (req, res) => {
-    const filePath = getUserFilePath(req.userId, 'customers');
-    res.json(readJSON(filePath));
+app.get('/api/streaming/customers', requireAuth, async (req, res) => {
+    try {
+        const doc = await Customers.findOne({ userId: req.userId });
+        res.json(doc ? doc.data : []);
+    } catch (e) {
+        console.error(e);
+        res.status(500).json({ error: 'Erro ao buscar clientes.' });
+    }
 });
 
-app.post('/api/streaming/customers', requireAuth, (req, res) => {
+app.post('/api/streaming/customers', requireAuth, async (req, res) => {
     const data = req.body;
     if (Array.isArray(data)) {
-        const filePath = getUserFilePath(req.userId, 'customers');
-        if (writeJSON(filePath, data)) {
+        try {
+            await Customers.findOneAndUpdate(
+                { userId: req.userId },
+                { data: data },
+                { upsert: true }
+            );
             res.json({ success: true, count: data.length });
-        } else {
-            res.status(500).json({ error: 'Failed to write user customers database file.' });
+        } catch (e) {
+            console.error(e);
+            res.status(500).json({ error: 'Erro ao salvar clientes.' });
         }
     } else {
         res.status(400).json({ error: 'Data must be an array of customers.' });
@@ -290,88 +277,95 @@ app.post('/api/streaming/customers', requireAuth, (req, res) => {
 // ==================================================
 
 // 1. Get list of other registered users (safe, no passwords/salts)
-app.get('/api/users', requireAuth, (req, res) => {
-    const allUsers = readJSON(FILE_USERS);
-    const otherUsers = allUsers
-        .filter(u => u.id !== req.userId)
-        .map(u => ({ id: u.id, username: u.username }));
-    res.json(otherUsers);
+app.get('/api/users', requireAuth, async (req, res) => {
+    try {
+        const users = await User.find({ id: { $ne: req.userId } });
+        const otherUsers = users.map(u => ({ id: u.id, username: u.username }));
+        res.json(otherUsers);
+    } catch (e) {
+        console.error(e);
+        res.status(500).json({ error: 'Erro ao buscar usuários.' });
+    }
 });
 
 // 2. Get received notifications
-app.get('/api/notifications', requireAuth, (req, res) => {
-    const notifications = readJSON(FILE_NOTIFICATIONS);
-    const userNotifications = notifications
-        .filter(n => n.receiverId === req.userId)
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-    res.json(userNotifications);
+app.get('/api/notifications', requireAuth, async (req, res) => {
+    try {
+        const notifications = await Notification.find({ receiverId: req.userId }).sort({ createdAt: -1 });
+        res.json(notifications);
+    } catch (e) {
+        console.error(e);
+        res.status(500).json({ error: 'Erro ao buscar notificações.' });
+    }
 });
 
 // 3. Send notification/message to another user
-app.post('/api/notifications', requireAuth, (req, res) => {
+app.post('/api/notifications', requireAuth, async (req, res) => {
     const { receiverId, message } = req.body;
     if (!receiverId || !message) {
         return res.status(400).json({ error: 'Receiver ID and message are required.' });
     }
 
-    const allUsers = readJSON(FILE_USERS);
-    const receiverExists = allUsers.some(u => u.id === receiverId);
-    if (!receiverExists) {
-        return res.status(404).json({ error: 'Receiver user not found.' });
-    }
+    try {
+        const receiver = await User.findOne({ id: receiverId });
+        if (!receiver) {
+            return res.status(404).json({ error: 'Receiver user not found.' });
+        }
 
-    const notifications = readJSON(FILE_NOTIFICATIONS);
-    const newNotification = {
-        id: crypto.randomUUID(),
-        senderId: req.userId,
-        senderUsername: req.username,
-        receiverId: receiverId,
-        message: message,
-        isRead: false,
-        createdAt: new Date().toISOString()
-    };
+        const newNotification = new Notification({
+            id: crypto.randomUUID(),
+            senderId: req.userId,
+            senderUsername: req.username,
+            receiverId: receiverId,
+            message: message,
+            isRead: false,
+            createdAt: new Date().toISOString()
+        });
 
-    notifications.push(newNotification);
-    if (writeJSON(FILE_NOTIFICATIONS, notifications)) {
+        await newNotification.save();
         res.status(201).json({ success: true, notification: newNotification });
-    } else {
+    } catch (e) {
+        console.error(e);
         res.status(500).json({ error: 'Failed to save notification.' });
     }
 });
 
 // 4. Mark notification as read
-app.patch('/api/notifications/:id/read', requireAuth, (req, res) => {
+app.patch('/api/notifications/:id/read', requireAuth, async (req, res) => {
     const { id } = req.params;
-    const notifications = readJSON(FILE_NOTIFICATIONS);
-    const notif = notifications.find(n => n.id === id);
+    
+    try {
+        const notif = await Notification.findOne({ id });
+        if (!notif) {
+            return res.status(404).json({ error: 'Notification not found.' });
+        }
 
-    if (!notif) {
-        return res.status(404).json({ error: 'Notification not found.' });
-    }
+        if (notif.receiverId !== req.userId) {
+            return res.status(403).json({ error: 'Unauthorized to access this notification.' });
+        }
 
-    if (notif.receiverId !== req.userId) {
-        return res.status(403).json({ error: 'Unauthorized to access this notification.' });
-    }
-
-    notif.isRead = true;
-    if (writeJSON(FILE_NOTIFICATIONS, notifications)) {
+        notif.isRead = true;
+        await notif.save();
+        
         res.json({ success: true, notification: notif });
-    } else {
+    } catch (e) {
+        console.error(e);
         res.status(500).json({ error: 'Failed to update notification.' });
     }
 });
 
-// Serve Static Frontend Files
+// Serve Static Frontend Files (Não afeta a Vercel, mas é útil para testar local)
 app.use(express.static(__dirname));
 
-// Start server
-app.listen(PORT, () => {
-    console.log(`==================================================`);
-    console.log(`SERVIDOR MULTI-USUÁRIO INICIADO COM SUCESSO!`);
-    console.log(`Acesse o painel de Finanças e Vendas em:`);
-    console.log(`   👉 http://localhost:${PORT}`);
-    console.log(`Acesse o painel de Revenda de Streaming em:`);
-    console.log(`   👉 http://localhost:${PORT}/streaming`);
-    console.log(`Pasta dos bancos de dados: ${DATA_DIR}`);
-    console.log(`==================================================`);
-});
+// Conditionally listen if not in production (Vercel uses module.exports)
+if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
+    app.listen(PORT, () => {
+        console.log(`==================================================`);
+        console.log(`SERVIDOR INICIADO COM SUCESSO!`);
+        console.log(`Acesse: http://localhost:${PORT}`);
+        console.log(`==================================================`);
+    });
+}
+
+// Export for Vercel Serverless Functions
+module.exports = app;
