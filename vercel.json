@@ -1,6 +1,12 @@
 {
   "version": 2,
-  "trailingSlash": true,
+  "redirects": [
+    {
+      "source": "/streaming",
+      "destination": "/streaming/",
+      "permanent": true
+    }
+  ],
   "builds": [
     {
       "src": "server.js",
