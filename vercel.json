@@ -1,12 +1,33 @@
 {
   "version": 2,
+  "trailingSlash": true,
   "builds": [
     {
       "src": "server.js",
       "use": "@vercel/node"
     },
     {
-      "src": "**/*.{html,css,js,png,jpg,jpeg,svg,ico}",
+      "src": "index.html",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "style.css",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "app.js",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "login.html",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "login.css",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "streaming/**",
       "use": "@vercel/static"
     }
   ],
@@ -16,8 +37,20 @@
       "dest": "/server.js"
     },
     {
-      "src": "/(.*)",
+      "src": "/streaming/(.*\\.(css|js|png|jpg|svg|ico))",
+      "dest": "/streaming/$1"
+    },
+    {
+      "src": "/streaming/?$",
+      "dest": "/streaming/index.html"
+    },
+    {
+      "src": "/(.*\\.(html|css|js|png|jpg|jpeg|svg|ico|json))",
       "dest": "/$1"
+    },
+    {
+      "src": "/",
+      "dest": "/index.html"
     }
   ]
 }
