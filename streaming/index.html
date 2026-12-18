@@ -37,6 +37,9 @@
                 <button class="nav-link" data-tab="tab-customers">
                     <i data-lucide="users"></i> Clientes
                 </button>
+                <button class="nav-link" data-tab="tab-whatsapp">
+                    <i data-lucide="message-circle"></i> WhatsApp Sync
+                </button>
                 <a href="/" class="nav-link">
                     <i data-lucide="wallet"></i> Controle Financeiro
                 </a>
@@ -271,8 +274,9 @@
                                 <tr>
                                     <th>Nome</th>
                                     <th>WhatsApp / Contato</th>
-                                    <th>Conta Vinculada</th>
-                                    <th>Data de Início</th>
+                                    <th>Streaming / Conta</th>
+                                    <th>Categoria / Plano</th>
+                                    <th>Compra / Vencimento</th>
                                     <th>Ações</th>
                                 </tr>
                             </thead>
@@ -285,6 +289,68 @@
                         <i data-lucide="users" class="empty-icon"></i>
                         <h4>Nenhum cliente encontrado</h4>
                         <p>Cadastre clientes e vincule-os a telas ativas para organizar seus recebimentos.</p>
+                    </div>
+                </section>
+            </div>
+
+            <!-- TAB 4: WHATSAPP SYNC -->
+            <div id="tab-whatsapp" class="tab-panel">
+                <section class="card" style="padding: 1.5rem; margin-bottom: 1.5rem;">
+                    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem;">
+                        <div>
+                            <h3 style="margin: 0 0 0.35rem 0; display: flex; align-items: center; gap: 0.5rem;">
+                                <i data-lucide="message-circle" style="width: 20px; height: 20px; color: #22c55e;"></i>
+                                Conexão Individual do WhatsApp
+                            </h3>
+                            <p id="wa-status-text" style="margin: 0; color: var(--text-secondary); font-size: 0.9rem;">
+                                Verificando status da conexão...
+                            </p>
+                        </div>
+                        <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+                            <button type="button" class="btn btn-primary" id="btn-wa-connect">
+                                <i data-lucide="qr-code"></i> Conectar WhatsApp
+                            </button>
+                            <button type="button" class="btn btn-secondary hidden" id="btn-wa-sync">
+                                <i data-lucide="refresh-cw"></i> Extrair Clientes
+                            </button>
+                            <button type="button" class="btn btn-secondary hidden" id="btn-wa-disconnect" style="color: var(--danger, #ef4444);">
+                                <i data-lucide="log-out"></i> Desconectar
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="wa-qr-container" class="hidden" style="margin-top: 1.5rem; padding: 1.25rem; border: 1px dashed var(--border-color); border-radius: var(--border-radius-md); text-align: center;">
+                        <p style="margin: 0 0 0.75rem 0; font-weight: 500;">Escaneie o QR Code no seu WhatsApp (Aparelhos Conectados):</p>
+                        <img id="wa-qr-image" src="" alt="QR Code WhatsApp" style="max-width: 240px; border-radius: 8px; background: #fff; padding: 8px;">
+                    </div>
+                </section>
+
+                <section class="card customers-list-card">
+                    <div style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
+                        <h4 style="margin: 0;">Clientes Extraídos para Revisão</h4>
+                        <span id="wa-suggestions-count" style="font-size: 0.85rem; color: var(--text-secondary);">0 pendentes</span>
+                    </div>
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Cliente</th>
+                                    <th>WhatsApp</th>
+                                    <th>Streaming</th>
+                                    <th>Categoria</th>
+                                    <th>Valor Plano (R$)</th>
+                                    <th>Compra</th>
+                                    <th>Vencimento</th>
+                                    <th>Ações</th>
+                                </tr>
+                            </thead>
+                            <tbody id="wa-suggestions-table-list"></tbody>
+                        </table>
+                    </div>
+                    <div id="wa-suggestions-empty" class="empty-state">
+                        <i data-lucide="inbox" class="empty-icon"></i>
+                        <h4>Nenhuma sugestão pendente</h4>
+                        <p>Conecte seu WhatsApp e clique em "Extrair Clientes" para importar contratos automaticamente.</p>
                     </div>
                 </section>
             </div>
@@ -409,9 +475,30 @@
                     </select>
                 </div>
 
-                <div class="form-group">
-                    <label for="customer-start-date">Data de Início da Parceria</label>
-                    <input type="date" id="customer-start-date">
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label for="customer-streaming-service">Streaming (Opcional)</label>
+                        <input type="text" id="customer-streaming-service" placeholder="Ex: Netflix, Disney+">
+                    </div>
+                    <div class="form-group flex-1">
+                        <label for="customer-category">Categoria / Plano</label>
+                        <input type="text" id="customer-category" placeholder="Ex: Mensal / Tela">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label for="customer-plan-value">Valor do Plano (R$)</label>
+                        <input type="number" step="0.01" min="0" id="customer-plan-value" placeholder="0.00">
+                    </div>
+                    <div class="form-group flex-1">
+                        <label for="customer-start-date">Data da Compra</label>
+                        <input type="date" id="customer-start-date">
+                    </div>
+                    <div class="form-group flex-1">
+                        <label for="customer-due-date">Vencimento do Contrato</label>
+                        <input type="date" id="customer-due-date">
+                    </div>
                 </div>
 
                 <div class="modal-footer">

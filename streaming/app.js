@@ -70,7 +70,23 @@ document.addEventListener('DOMContentLoaded', () => {
     const custName = document.getElementById('customer-name');
     const custPhone = document.getElementById('customer-phone');
     const custAccountLink = document.getElementById('customer-account-link');
+    const custStreamingService = document.getElementById('customer-streaming-service');
+    const custCategory = document.getElementById('customer-category');
+    const custPlanValue = document.getElementById('customer-plan-value');
     const custStartDate = document.getElementById('customer-start-date');
+    const custDueDate = document.getElementById('customer-due-date');
+
+    // WhatsApp Sync DOM Elements
+    const waStatusText = document.getElementById('wa-status-text');
+    const btnWaConnect = document.getElementById('btn-wa-connect');
+    const btnWaSync = document.getElementById('btn-wa-sync');
+    const btnWaDisconnect = document.getElementById('btn-wa-disconnect');
+    const waQrContainer = document.getElementById('wa-qr-container');
+    const waQrImage = document.getElementById('wa-qr-image');
+    const waSuggestionsTableList = document.getElementById('wa-suggestions-table-list');
+    const waSuggestionsEmpty = document.getElementById('wa-suggestions-empty');
+    const waSuggestionsCount = document.getElementById('wa-suggestions-count');
+    let waPollTimer = null;
 
     // Dashboard Stats
     const statActiveCount = document.getElementById('stat-active-count');
@@ -133,6 +149,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Core UI Update (Loads from local database with localStorage fallback)
         loadAllData();
+        setupWhatsappTab();
 
         // Lucide
         if (window.lucide) {
@@ -478,6 +495,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (targetTab === 'tab-dashboard') pageTitle.textContent = 'Painel Principal';
                 else if (targetTab === 'tab-accounts') pageTitle.textContent = 'Contas e Telas';
                 else if (targetTab === 'tab-customers') pageTitle.textContent = 'Clientes';
+                else if (targetTab === 'tab-whatsapp') {
+                    pageTitle.textContent = 'WhatsApp Sync';
+                    loadWhatsappStatus();
+                    loadWhatsappSuggestions();
+                }
 
                 // Refresh tab content
                 updateUI();
@@ -643,7 +665,11 @@ document.addEventListener('DOMContentLoaded', () => {
         const nameVal = custName.value.trim();
         const phoneVal = custPhone.value.trim().replace(/\D/g, ''); // Keep only numbers
         const accountIdVal = custAccountLink.value;
-        const startDateVal = custStartDate.value;
+        const streamingServiceVal = custStreamingService ? custStreamingService.value.trim() : '';
+        const categoryVal = custCategory ? custCategory.value.trim() : '';
+        const planValueVal = custPlanValue && custPlanValue.value !== '' ? parseFloat(custPlanValue.value) : 0;
+        const purchaseDateVal = custStartDate.value;
+        const dueDateVal = custDueDate ? custDueDate.value : '';
         const idVal = custId.value;
 
         if (idVal) {
@@ -655,7 +681,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     name: nameVal,
                     phone: phoneVal,
                     accountId: accountIdVal ? parseInt(accountIdVal) : '',
-                    startDate: startDateVal
+                    streamingService: streamingServiceVal,
+                    category: categoryVal,
+                    planValue: planValueVal,
+                    purchaseDate: purchaseDateVal,
+                    startDate: purchaseDateVal,
+                    dueDate: dueDateVal
                 };
             }
         } else {
@@ -665,7 +696,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 name: nameVal,
                 phone: phoneVal,
                 accountId: accountIdVal ? parseInt(accountIdVal) : '',
-                startDate: startDateVal
+                streamingService: streamingServiceVal,
+                category: categoryVal,
+                planValue: planValueVal,
+                purchaseDate: purchaseDateVal,
+                startDate: purchaseDateVal,
+                dueDate: dueDateVal
             };
             customers.push(newCust);
         }
@@ -707,7 +743,11 @@ document.addEventListener('DOMContentLoaded', () => {
         custId.value = cust.id;
         custName.value = cust.name;
         custPhone.value = cust.phone;
-        custStartDate.value = cust.startDate;
+        custStartDate.value = cust.purchaseDate || cust.startDate || '';
+        if (custStreamingService) custStreamingService.value = cust.streamingService || '';
+        if (custCategory) custCategory.value = cust.category || '';
+        if (custPlanValue) custPlanValue.value = cust.planValue || '';
+        if (custDueDate) custDueDate.value = cust.dueDate || '';
 
         populateAccountsDropdown(cust.accountId);
 
@@ -1117,49 +1157,74 @@ document.addEventListener('DOMContentLoaded', () => {
 
         filtered.forEach(cust => {
             const acc = accounts.find(a => a.id == cust.accountId);
-            let accInfo = '<span style="color: var(--text-muted);">Nenhuma conta vinculada</span>';
-            let waButtonHTML = '';
+            const serviceLabel = cust.streamingService || (acc ? acc.platform : '');
+            const contractDueDate = cust.dueDate || (acc ? acc.expiryDate : '');
+            const purchaseDate = cust.purchaseDate || cust.startDate || '';
 
+            let accInfo = '<span style="color: var(--text-muted);">Nenhuma conta vinculada</span>';
             if (acc) {
                 const status = getAccountStatus(acc);
                 const daysLeft = getDaysDifference(acc.expiryDate);
-                const statusStr = status === 'expired' ? 'VENCIDA' : `${daysLeft}d restantes`;
-                
+                const statusStr = status === 'expired' ? 'CONTA VENCIDA' : `Conta: ${daysLeft}d`;
+
                 accInfo = `
                     <div style="font-weight: 500;">
                         <span class="platform-icon ${getPlatformBgClass(acc.platform)}" style="display:inline-flex; width:1.1rem; height:1.1rem; font-size:0.6rem; vertical-align:middle; margin-right:0.25rem;">${acc.platform[0]}</span>
-                        ${acc.platform}
+                        ${serviceLabel || acc.platform}
                     </div>
                     <div style="font-size: 0.75rem; color: var(--text-secondary);">${acc.email} (${statusStr})</div>
                 `;
+            } else if (serviceLabel) {
+                accInfo = `
+                    <div style="font-weight: 500;">
+                        <span class="platform-icon ${getPlatformBgClass(serviceLabel)}" style="display:inline-flex; width:1.1rem; height:1.1rem; font-size:0.6rem; vertical-align:middle; margin-right:0.25rem;">${serviceLabel[0]}</span>
+                        ${serviceLabel}
+                    </div>
+                    <div style="font-size: 0.75rem; color: var(--text-muted);">Sem conta-mãe vinculada</div>
+                `;
+            }
 
-                // Prefilled WhatsApp reminder
-                if (cust.phone) {
-                    let message = `Olá, ${cust.name}! Passando para lembrar que sua assinatura da plataforma ${acc.platform} (${acc.plan}) vence em ${formatDateBR(acc.expiryDate)}. `;
-                    if (status === 'expired') {
-                        message = `Olá, ${cust.name}! Sua assinatura da plataforma ${acc.platform} (${acc.plan}) venceu/foi suspensa. `;
-                    }
-                    message += `Gostaria de realizar a renovação para continuar assistindo?`;
-                    
-                    const waLink = `https://wa.me/55${cust.phone}?text=${encodeURIComponent(message)}`;
-                    waButtonHTML = `
-                        <a href="${waLink}" target="_blank" class="btn-table-action btn-table-action-whatsapp" title="Enviar lembrete de vencimento no WhatsApp">
-                            <i data-lucide="message-circle"></i>
-                        </a>
-                    `;
+            let waButtonHTML = '';
+            if (cust.phone && (serviceLabel || acc)) {
+                const planLabel = cust.category || (acc ? acc.plan : 'assinatura');
+                const daysLeftContract = contractDueDate ? getDaysDifference(contractDueDate) : null;
+                let message = `Olá, ${cust.name}! Passando para lembrar que sua assinatura de ${serviceLabel} (${planLabel}) vence em ${formatDateBR(contractDueDate)}. `;
+                if (daysLeftContract !== null && daysLeftContract < 0) {
+                    message = `Olá, ${cust.name}! Sua assinatura de ${serviceLabel} (${planLabel}) venceu em ${formatDateBR(contractDueDate)}. `;
                 }
+                message += `Gostaria de realizar a renovação para continuar assistindo?`;
+
+                const waLink = `https://wa.me/55${cust.phone}?text=${encodeURIComponent(message)}`;
+                waButtonHTML = `
+                    <a href="${waLink}" target="_blank" class="btn-table-action btn-table-action-whatsapp" title="Enviar lembrete de vencimento no WhatsApp">
+                        <i data-lucide="message-circle"></i>
+                    </a>
+                `;
             }
 
             const tr = document.createElement('tr');
             tr.setAttribute('data-id', cust.id);
 
             const phoneFormatted = cust.phone ? `(${cust.phone.substring(0,2)}) ${cust.phone.substring(2,7)}-${cust.phone.substring(7)}` : '<span style="color: var(--text-muted);">Não informado</span>';
+            const categoryText = cust.category ? cust.category : '<span style="color: var(--text-muted);">—</span>';
+            const valueText = cust.planValue ? `R$ ${Number(cust.planValue).toFixed(2).replace('.', ',')}` : '';
+            const contractDaysLeft = contractDueDate ? getDaysDifference(contractDueDate) : null;
+            const dueBadgeColor = contractDaysLeft !== null && contractDaysLeft < 0
+                ? 'var(--danger, #ef4444)'
+                : (contractDaysLeft !== null && contractDaysLeft <= 3 ? '#f59e0b' : 'var(--text-primary)');
 
             tr.innerHTML = `
                 <td><span style="font-weight:600;">${cust.name}</span></td>
                 <td>${phoneFormatted}</td>
                 <td>${accInfo}</td>
-                <td>${formatDateBR(cust.startDate)}</td>
+                <td>
+                    <div>${categoryText}</div>
+                    ${valueText ? `<div style="font-size: 0.78rem; color: var(--text-secondary);">${valueText}</div>` : ''}
+                </td>
+                <td>
+                    <div style="font-size: 0.78rem; color: var(--text-secondary);">Compra: ${purchaseDate ? formatDateBR(purchaseDate) : '—'}</div>
+                    <div style="font-weight: 600; color: ${dueBadgeColor};">Vence: ${contractDueDate ? formatDateBR(contractDueDate) : '—'}</div>
+                </td>
                 <td class="cell-actions-target">
                     <div class="table-actions">
                         ${waButtonHTML}
@@ -1218,6 +1283,234 @@ document.addEventListener('DOMContentLoaded', () => {
 
             customersTableList.appendChild(tr);
         });
+    }
+
+    // --- WhatsApp Sync Integration ---
+    function setupWhatsappTab() {
+        if (!btnWaConnect) return;
+        btnWaConnect.addEventListener('click', connectWhatsapp);
+        btnWaDisconnect.addEventListener('click', disconnectWhatsapp);
+        btnWaSync.addEventListener('click', syncWhatsapp);
+    }
+
+    function updateWhatsappUiState(data) {
+        if (!waStatusText) return;
+        const status = data?.status || 'disconnected';
+
+        if (status === 'connected') {
+            waStatusText.textContent = 'Conectado e pronto para extrair conversas.';
+            waStatusText.style.color = '#22c55e';
+            btnWaConnect.classList.add('hidden');
+            btnWaSync.classList.remove('hidden');
+            btnWaDisconnect.classList.remove('hidden');
+            waQrContainer.classList.add('hidden');
+            if (waPollTimer) {
+                clearInterval(waPollTimer);
+                waPollTimer = null;
+            }
+        } else if (status === 'connecting') {
+            waStatusText.textContent = 'Aguardando leitura do QR Code...';
+            waStatusText.style.color = '#f59e0b';
+            btnWaConnect.classList.remove('hidden');
+            btnWaSync.classList.add('hidden');
+            btnWaDisconnect.classList.remove('hidden');
+            if (data?.qrCode) {
+                waQrImage.src = data.qrCode.startsWith('data:') ? data.qrCode : `data:image/png;base64,${data.qrCode}`;
+                waQrContainer.classList.remove('hidden');
+            }
+        } else {
+            waStatusText.textContent = data?.configured === false
+                ? 'Aguardando configuração de EVOLUTION_API_URL / EVOLUTION_API_KEY no servidor.'
+                : 'Desconectado. Clique em "Conectar WhatsApp" para gerar seu QR Code.';
+            waStatusText.style.color = 'var(--text-secondary)';
+            btnWaConnect.classList.remove('hidden');
+            btnWaSync.classList.add('hidden');
+            btnWaDisconnect.classList.add('hidden');
+            waQrContainer.classList.add('hidden');
+            if (waPollTimer) {
+                clearInterval(waPollTimer);
+                waPollTimer = null;
+            }
+        }
+    }
+
+    async function loadWhatsappStatus() {
+        try {
+            const res = await fetch('/api/whatsapp/status', {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (res.status === 401) return handleLogout();
+            const data = await res.json();
+            updateWhatsappUiState(data);
+        } catch (e) {
+            console.warn('Erro ao carregar status do WhatsApp:', e);
+        }
+    }
+
+    async function connectWhatsapp() {
+        try {
+            btnWaConnect.disabled = true;
+            const res = await fetch('/api/whatsapp/connect', {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                alert(data.error || 'Erro ao conectar WhatsApp.');
+                return;
+            }
+            updateWhatsappUiState(data);
+            if (data.status === 'connecting' && !waPollTimer) {
+                waPollTimer = setInterval(loadWhatsappStatus, 4000);
+            }
+        } catch (e) {
+            alert('Erro ao iniciar conexão com o WhatsApp.');
+        } finally {
+            btnWaConnect.disabled = false;
+        }
+    }
+
+    async function disconnectWhatsapp() {
+        try {
+            await fetch('/api/whatsapp/disconnect', {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            updateWhatsappUiState({ status: 'disconnected', configured: true });
+        } catch (e) {
+            alert('Erro ao desconectar WhatsApp.');
+        }
+    }
+
+    async function syncWhatsapp() {
+        try {
+            btnWaSync.disabled = true;
+            btnWaSync.textContent = 'Extraindo...';
+            const res = await fetch('/api/whatsapp/sync', {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                alert(data.error || 'Erro ao extrair clientes.');
+                return;
+            }
+            renderWhatsappSuggestions(data.suggestions || []);
+        } catch (e) {
+            alert('Erro ao sincronizar conversas do WhatsApp.');
+        } finally {
+            btnWaSync.disabled = false;
+            btnWaSync.innerHTML = '<i data-lucide="refresh-cw"></i> Extrair Clientes';
+            if (window.lucide) lucide.createIcons();
+        }
+    }
+
+    async function loadWhatsappSuggestions() {
+        if (!waSuggestionsTableList) return;
+        try {
+            const res = await fetch('/api/whatsapp/suggestions', {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (!res.ok) return;
+            const list = await res.json();
+            renderWhatsappSuggestions(list);
+        } catch (e) {
+            console.warn('Erro ao carregar sugestões:', e);
+        }
+    }
+
+    function renderWhatsappSuggestions(list) {
+        if (!waSuggestionsTableList) return;
+        waSuggestionsTableList.innerHTML = '';
+        if (waSuggestionsCount) {
+            waSuggestionsCount.textContent = `${list.length} pendente${list.length === 1 ? '' : 's'}`;
+        }
+
+        if (!list.length) {
+            waSuggestionsEmpty.classList.remove('hidden');
+            return;
+        }
+        waSuggestionsEmpty.classList.add('hidden');
+
+        list.forEach(item => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td><input type="text" class="wa-edit-name" value="${(item.name || '').replace(/"/g, '&quot;')}" style="width: 130px;"></td>
+                <td><input type="text" class="wa-edit-phone" value="${(item.phone || '').replace(/"/g, '&quot;')}" style="width: 115px;"></td>
+                <td><input type="text" class="wa-edit-service" value="${(item.streamingService || '').replace(/"/g, '&quot;')}" style="width: 100px;"></td>
+                <td><input type="text" class="wa-edit-category" value="${(item.category || '').replace(/"/g, '&quot;')}" style="width: 110px;"></td>
+                <td><input type="number" step="0.01" class="wa-edit-value" value="${Number(item.planValue || 0)}" style="width: 80px;"></td>
+                <td><input type="date" class="wa-edit-purchase" value="${item.purchaseDate || ''}"></td>
+                <td><input type="date" class="wa-edit-due" value="${item.dueDate || ''}"></td>
+                <td>
+                    <div class="table-actions">
+                        <button type="button" class="btn-table-action btn-wa-approve" title="Aprovar e adicionar aos clientes" style="color: #22c55e;">
+                            <i data-lucide="check"></i>
+                        </button>
+                        <button type="button" class="btn-table-action btn-wa-reject" title="Descartar" style="color: #ef4444;">
+                            <i data-lucide="x"></i>
+                        </button>
+                    </div>
+                </td>
+            `;
+
+            tr.querySelector('.btn-wa-approve').addEventListener('click', async () => {
+                const payload = {
+                    name: tr.querySelector('.wa-edit-name').value.trim(),
+                    phone: tr.querySelector('.wa-edit-phone').value.trim().replace(/\D/g, ''),
+                    streamingService: tr.querySelector('.wa-edit-service').value.trim(),
+                    category: tr.querySelector('.wa-edit-category').value.trim(),
+                    planValue: parseFloat(tr.querySelector('.wa-edit-value').value) || 0,
+                    purchaseDate: tr.querySelector('.wa-edit-purchase').value,
+                    dueDate: tr.querySelector('.wa-edit-due').value,
+                    status: 'approved'
+                };
+
+                customers.push({
+                    id: Date.now(),
+                    name: payload.name,
+                    phone: payload.phone,
+                    accountId: '',
+                    streamingService: payload.streamingService,
+                    category: payload.category,
+                    planValue: payload.planValue,
+                    purchaseDate: payload.purchaseDate,
+                    startDate: payload.purchaseDate,
+                    dueDate: payload.dueDate
+                });
+                await saveCustomers();
+
+                await fetch(`/api/whatsapp/suggestions/${item.id}`, {
+                    method: 'PATCH',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify(payload)
+                });
+
+                tr.remove();
+                updateUI();
+                loadWhatsappSuggestions();
+            });
+
+            tr.querySelector('.btn-wa-reject').addEventListener('click', async () => {
+                await fetch(`/api/whatsapp/suggestions/${item.id}`, {
+                    method: 'PATCH',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify({ status: 'rejected' })
+                });
+                tr.remove();
+                loadWhatsappSuggestions();
+            });
+
+            waSuggestionsTableList.appendChild(tr);
+        });
+
+        if (window.lucide) lucide.createIcons();
     }
 
     // Helper to style platform logo backgrounds

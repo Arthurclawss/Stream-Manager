@@ -93,6 +93,31 @@ const Finance = mongoose.model('Finance', DataArraySchema);
 const Accounts = mongoose.model('Accounts', DataArraySchema);
 const Customers = mongoose.model('Customers', DataArraySchema);
 
+const WhatsappInstanceSchema = new mongoose.Schema({
+    userId: { type: String, required: true, unique: true },
+    instanceName: { type: String, required: true },
+    status: { type: String, default: 'disconnected' }, // disconnected | connecting | connected
+    phoneNumber: { type: String, default: '' },
+    qrCode: { type: String, default: '' },
+    updatedAt: { type: String, default: () => new Date().toISOString() }
+});
+const WhatsappInstance = mongoose.model('WhatsappInstance', WhatsappInstanceSchema);
+
+const WhatsappSuggestionSchema = new mongoose.Schema({
+    id: { type: String, required: true, unique: true },
+    userId: { type: String, required: true, index: true },
+    name: { type: String, required: true },
+    phone: { type: String, required: true },
+    streamingService: { type: String, default: '' },
+    category: { type: String, default: '' },
+    planValue: { type: Number, default: 0 },
+    purchaseDate: { type: String, default: '' },
+    dueDate: { type: String, default: '' },
+    status: { type: String, default: 'pending' }, // pending | approved | rejected
+    createdAt: { type: String, default: () => new Date().toISOString() }
+});
+const WhatsappSuggestion = mongoose.model('WhatsappSuggestion', WhatsappSuggestionSchema);
+
 // Cryptography Helpers
 function hashPassword(password, salt) {
     return crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex');
@@ -390,6 +415,394 @@ app.patch('/api/notifications/:id/read', requireAuth, async (req, res) => {
     } catch (e) {
         console.error(e);
         res.status(500).json({ error: 'Failed to update notification.' });
+    }
+});
+
+// ==================================================
+// WHATSAPP INTEGRATION API ROUTES (Per-User via Evolution API + Gemini)
+// ==================================================
+
+function getEvolutionConfig() {
+    const baseUrl = (process.env.EVOLUTION_API_URL || '').replace(/\/+$/, '');
+    const apiKey = process.env.EVOLUTION_API_KEY || '';
+    return { baseUrl, apiKey, isConfigured: Boolean(baseUrl && apiKey) };
+}
+
+async function evolutionRequest(path, { method = 'GET', body } = {}) {
+    const { baseUrl, apiKey, isConfigured } = getEvolutionConfig();
+    if (!isConfigured) {
+        const err = new Error('Integração WhatsApp não configurada (EVOLUTION_API_URL / EVOLUTION_API_KEY ausentes).');
+        err.statusCode = 503;
+        throw err;
+    }
+
+    const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+            'Content-Type': 'application/json',
+            'apikey': apiKey
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined
+    });
+
+    const rawText = await response.text();
+    let data = {};
+    try {
+        data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+        data = { rawText };
+    }
+
+    if (!response.ok) {
+        const err = new Error(data.message || data.error || `Evolution API HTTP ${response.status}`);
+        err.statusCode = response.status;
+        err.details = data;
+        throw err;
+    }
+    return data;
+}
+
+function getInstanceNameForUser(userId) {
+    return `sm_${String(userId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+}
+
+function normalizePhone(jidOrPhone) {
+    return String(jidOrPhone || '').split('@')[0].replace(/\D/g, '');
+}
+
+/**
+ * Extracts structured streaming contract data from a WhatsApp conversation using Gemini.
+ */
+async function extractSubscriptionsWithGemini(contactName, phone, messagesText) {
+    const geminiKey = process.env.GEMINI_API_KEY;
+    if (!geminiKey) {
+        const err = new Error('GEMINI_API_KEY não configurada para extração automática.');
+        err.statusCode = 503;
+        throw err;
+    }
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const prompt = [
+        'Você é um assistente que extrai contratos de venda de contas de streaming a partir de conversas de WhatsApp.',
+        `Data de referência (hoje): ${todayIso}.`,
+        `Contato: ${contactName || 'Desconhecido'} | Telefone: ${phone}`,
+        'Analise as mensagens abaixo e retorne APENAS um JSON válido no formato:',
+        '{',
+        '  "name": "Nome do cliente",',
+        '  "phone": "somente dígitos",',
+        '  "subscriptions": [',
+        '    {',
+        '      "streamingService": "Nome do streaming (ex: Netflix, Disney+, Max, Prime Video, IPTV)",',
+        '      "category": "Categoria/Periodicidade (ex: Mensal / Tela, Anual / Família)",',
+        '      "planValue": 25.00,',
+        '      "purchaseDate": "YYYY-MM-DD",',
+        '      "dueDate": "YYYY-MM-DD"',
+        '    }',
+        '  ]',
+        '}',
+        'Regras:',
+        '- Cada conta de streaming que o cliente assina deve ser um item separado em "subscriptions", com sua própria data de compra (purchaseDate) e vencimento do contrato com o cliente (dueDate).',
+        '- Se não houver nenhum indício de assinatura/compra de streaming na conversa, retorne "subscriptions": [].',
+        '- Se a data de vencimento não estiver explícita mas houver indicação do prazo (ex: mensal = +30 dias, anual = +365 dias), calcule a partir de purchaseDate.',
+        '',
+        'Mensagens:',
+        messagesText
+    ].join('\n');
+
+    const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: { responseMimeType: 'application/json' }
+            })
+        }
+    );
+
+    if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`Gemini API HTTP ${res.status}: ${errText}`);
+    }
+
+    const payload = await res.json();
+    const rawJson = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    return JSON.parse(rawJson);
+}
+
+// 1. Get WhatsApp connection status for current user
+app.get('/api/whatsapp/status', requireAuth, async (req, res) => {
+    try {
+        const { isConfigured } = getEvolutionConfig();
+        let instance = await WhatsappInstance.findOne({ userId: req.userId });
+        if (!instance) {
+            return res.json({
+                configured: isConfigured,
+                status: 'disconnected',
+                phoneNumber: '',
+                qrCode: ''
+            });
+        }
+
+        if (isConfigured && instance.instanceName) {
+            try {
+                const stateRes = await evolutionRequest(`/instance/connectionState/${instance.instanceName}`);
+                const state = stateRes?.instance?.state || stateRes?.state;
+                const mapped = state === 'open' ? 'connected' : (state === 'connecting' ? 'connecting' : 'disconnected');
+                if (mapped !== instance.status) {
+                    instance.status = mapped;
+                    if (mapped === 'connected') instance.qrCode = '';
+                    instance.updatedAt = new Date().toISOString();
+                    await instance.save();
+                }
+            } catch {
+                // Keep stored status if instance isn't active on Evolution yet
+            }
+        }
+
+        res.json({
+            configured: isConfigured,
+            status: instance.status,
+            phoneNumber: instance.phoneNumber,
+            qrCode: instance.status === 'connected' ? '' : instance.qrCode
+        });
+    } catch (e) {
+        console.error('WhatsApp status error:', e);
+        res.status(500).json({ error: 'Erro ao consultar status do WhatsApp.' });
+    }
+});
+
+// 2. Create/Connect user's WhatsApp instance and return QR Code
+app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
+    const instanceName = getInstanceNameForUser(req.userId);
+    try {
+        const host = req.headers.host;
+        const proto = req.headers['x-forwarded-proto'] || 'https';
+        const webhookUrl = process.env.APP_BASE_URL
+            ? `${process.env.APP_BASE_URL.replace(/\/+$/, '')}/api/whatsapp/webhook`
+            : (host ? `${proto}://${host}/api/whatsapp/webhook` : '');
+
+        let qrCode = '';
+        let status = 'connecting';
+
+        try {
+            const created = await evolutionRequest('/instance/create', {
+                method: 'POST',
+                body: {
+                    instanceName,
+                    qrcode: true,
+                    integration: 'WHATSAPP-BAILEYS'
+                }
+            });
+            qrCode = created?.qrcode?.base64 || created?.base64 || '';
+        } catch (createErr) {
+            // If instance already exists, fetch a fresh QR code via connect endpoint
+            const connected = await evolutionRequest(`/instance/connect/${instanceName}`);
+            qrCode = connected?.base64 || connected?.qrcode?.base64 || '';
+            if (connected?.instance?.state === 'open') {
+                status = 'connected';
+            }
+        }
+
+        if (webhookUrl) {
+            const secret = process.env.EVOLUTION_WEBHOOK_SECRET || '';
+            const fullWebhookUrl = secret ? `${webhookUrl}?secret=${encodeURIComponent(secret)}` : webhookUrl;
+            await evolutionRequest(`/webhook/set/${instanceName}`, {
+                method: 'POST',
+                body: {
+                    enabled: true,
+                    url: fullWebhookUrl,
+                    webhookByEvents: false,
+                    events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT']
+                }
+            }).catch(err => console.warn('Webhook set warning:', err.message));
+        }
+
+        await WhatsappInstance.findOneAndUpdate(
+            { userId: req.userId },
+            {
+                userId: req.userId,
+                instanceName,
+                status,
+                qrCode,
+                updatedAt: new Date().toISOString()
+            },
+            { upsert: true }
+        );
+
+        res.json({ success: true, status, qrCode, instanceName });
+    } catch (e) {
+        console.error('WhatsApp connect error:', e);
+        res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao iniciar conexão com WhatsApp.' });
+    }
+});
+
+// 3. Disconnect user's WhatsApp instance
+app.post('/api/whatsapp/disconnect', requireAuth, async (req, res) => {
+    const instanceName = getInstanceNameForUser(req.userId);
+    try {
+        if (getEvolutionConfig().isConfigured) {
+            await evolutionRequest(`/instance/logout/${instanceName}`, { method: 'DELETE' }).catch(() => {});
+        }
+        await WhatsappInstance.findOneAndUpdate(
+            { userId: req.userId },
+            { status: 'disconnected', qrCode: '', updatedAt: new Date().toISOString() }
+        );
+        res.json({ success: true, status: 'disconnected' });
+    } catch (e) {
+        console.error('WhatsApp disconnect error:', e);
+        res.status(500).json({ error: 'Erro ao desconectar WhatsApp.' });
+    }
+});
+
+// 4. Evolution API Webhook receiver
+app.post('/api/whatsapp/webhook', async (req, res) => {
+    const expectedSecret = process.env.EVOLUTION_WEBHOOK_SECRET;
+    if (expectedSecret && req.query.secret !== expectedSecret && req.headers['x-webhook-secret'] !== expectedSecret) {
+        return res.status(403).json({ error: 'Invalid webhook secret.' });
+    }
+
+    const event = (req.body?.event || '').toLowerCase();
+    const instanceName = req.body?.instance || '';
+    const data = req.body?.data || {};
+
+    try {
+        if (event.includes('connection') && instanceName) {
+            const state = data.state || data?.instance?.state;
+            const status = state === 'open' ? 'connected' : (state === 'connecting' ? 'connecting' : 'disconnected');
+            await WhatsappInstance.findOneAndUpdate(
+                { instanceName },
+                {
+                    status,
+                    qrCode: status === 'connected' ? '' : undefined,
+                    updatedAt: new Date().toISOString()
+                }
+            );
+        }
+        res.json({ received: true });
+    } catch (e) {
+        console.error('WhatsApp webhook error:', e);
+        res.status(500).json({ error: 'Webhook processing failed.' });
+    }
+});
+
+// 5. List extracted WhatsApp customer suggestions for current user
+app.get('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
+    try {
+        const list = await WhatsappSuggestion.find({ userId: req.userId, status: 'pending' }).sort({ createdAt: -1 });
+        res.json(list);
+    } catch (e) {
+        console.error('WhatsApp suggestions error:', e);
+        res.status(500).json({ error: 'Erro ao buscar sugestões do WhatsApp.' });
+    }
+});
+
+// 6. Sync recent WhatsApp chats and extract customer contracts via Gemini
+app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
+    try {
+        const instance = await WhatsappInstance.findOne({ userId: req.userId });
+        if (!instance || instance.status !== 'connected') {
+            return res.status(400).json({ error: 'Conecte seu WhatsApp primeiro antes de sincronizar.' });
+        }
+
+        const chatsRes = await evolutionRequest(`/chat/findChats/${instance.instanceName}`, {
+            method: 'POST',
+            body: {}
+        });
+        const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
+        const directChats = chats
+            .filter(c => {
+                const jid = c.remoteJid || c.id || '';
+                return jid.endsWith('@s.whatsapp.net');
+            })
+            .slice(0, 15);
+
+        let createdCount = 0;
+
+        for (const chat of directChats) {
+            const jid = chat.remoteJid || chat.id;
+            const phone = normalizePhone(jid);
+            const contactName = chat.pushName || chat.name || phone;
+
+            const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
+                method: 'POST',
+                body: { where: { key: { remoteJid: jid } }, limit: 20 }
+            }).catch(() => []);
+
+            const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
+            const messagesText = rawMsgs
+                .map(m => {
+                    const who = m?.key?.fromMe ? 'Vendedor' : 'Cliente';
+                    const text = m?.message?.conversation || m?.message?.extendedTextMessage?.text || '';
+                    return text ? `${who}: ${text}` : '';
+                })
+                .filter(Boolean)
+                .reverse()
+                .join('\n');
+
+            if (!messagesText) continue;
+
+            const extracted = await extractSubscriptionsWithGemini(contactName, phone, messagesText);
+            const subs = Array.isArray(extracted?.subscriptions) ? extracted.subscriptions : [];
+
+            for (const sub of subs) {
+                const streamingService = String(sub.streamingService || '').trim();
+                if (!streamingService) continue;
+
+                const purchaseDate = String(sub.purchaseDate || '');
+                const exists = await WhatsappSuggestion.findOne({
+                    userId: req.userId,
+                    phone: normalizePhone(extracted.phone || phone),
+                    streamingService,
+                    purchaseDate
+                });
+                if (exists) continue;
+
+                await WhatsappSuggestion.create({
+                    id: crypto.randomUUID(),
+                    userId: req.userId,
+                    name: String(extracted.name || contactName).trim(),
+                    phone: normalizePhone(extracted.phone || phone),
+                    streamingService,
+                    category: String(sub.category || '').trim(),
+                    planValue: Number(sub.planValue) || 0,
+                    purchaseDate,
+                    dueDate: String(sub.dueDate || ''),
+                    status: 'pending',
+                    createdAt: new Date().toISOString()
+                });
+                createdCount++;
+            }
+        }
+
+        const pending = await WhatsappSuggestion.find({ userId: req.userId, status: 'pending' }).sort({ createdAt: -1 });
+        res.json({ success: true, added: createdCount, suggestions: pending });
+    } catch (e) {
+        console.error('WhatsApp sync error:', e);
+        res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao sincronizar conversas do WhatsApp.' });
+    }
+});
+
+// 7. Approve or reject a WhatsApp suggestion
+app.patch('/api/whatsapp/suggestions/:id', requireAuth, async (req, res) => {
+    try {
+        const suggestion = await WhatsappSuggestion.findOne({ id: req.params.id, userId: req.userId });
+        if (!suggestion) {
+            return res.status(404).json({ error: 'Sugestão não encontrada.' });
+        }
+
+        const allowedFields = ['name', 'phone', 'streamingService', 'category', 'planValue', 'purchaseDate', 'dueDate', 'status'];
+        for (const field of allowedFields) {
+            if (req.body[field] !== undefined) {
+                suggestion[field] = req.body[field];
+            }
+        }
+        await suggestion.save();
+        res.json({ success: true, suggestion });
+    } catch (e) {
+        console.error('WhatsApp suggestion update error:', e);
+        res.status(500).json({ error: 'Erro ao atualizar sugestão.' });
     }
 });
 
