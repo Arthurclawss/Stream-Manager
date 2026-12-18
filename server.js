@@ -10,16 +10,51 @@ const PORT = process.env.PORT || 8086;
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
-// MongoDB Connection
+// MongoDB Connection (with serverless-safe connection caching)
 const MONGODB_URI = process.env.MONGODB_URI;
+let dbConnectionPromise = null;
+
+async function connectToDatabase() {
+    if (!MONGODB_URI) {
+        throw new Error('MONGODB_URI não está definido nas variáveis de ambiente.');
+    }
+    if (mongoose.connection.readyState === 1) {
+        return mongoose.connection;
+    }
+    if (!dbConnectionPromise) {
+        dbConnectionPromise = mongoose.connect(MONGODB_URI)
+            .then((conn) => {
+                console.log('Conectado ao MongoDB');
+                return conn;
+            })
+            .catch((err) => {
+                dbConnectionPromise = null;
+                console.error('Erro ao conectar ao MongoDB:', err);
+                throw err;
+            });
+    }
+    return dbConnectionPromise;
+}
 
 if (MONGODB_URI) {
-    mongoose.connect(MONGODB_URI)
-        .then(() => console.log('Conectado ao MongoDB'))
-        .catch(err => console.error('Erro ao conectar ao MongoDB:', err));
+    connectToDatabase().catch(() => {});
 } else {
     console.warn('Aviso: MONGODB_URI não está definido nas variáveis de ambiente.');
 }
+
+// Ensure DB connection on all API routes
+app.use('/api', async (req, res, next) => {
+    try {
+        await connectToDatabase();
+        next();
+    } catch (err) {
+        return res.status(503).json({
+            error: MONGODB_URI
+                ? 'Erro ao conectar ao banco de dados. Tente novamente.'
+                : 'Banco de dados não configurado (MONGODB_URI ausente).'
+        });
+    }
+});
 
 // Mongoose Schemas & Models
 const UserSchema = new mongoose.Schema({
@@ -65,6 +100,10 @@ function hashPassword(password, salt) {
 
 function generateToken() {
     return crypto.randomBytes(32).toString('hex');
+}
+
+function escapeRegExp(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // Authentication Middleware
@@ -113,8 +152,8 @@ app.post('/api/auth/register', async (req, res) => {
     }
 
     try {
-        // Verificar se usuário existe usando regex case-insensitive
-        const existingUser = await User.findOne({ username: { $regex: new RegExp('^' + cleanUsername + '$', 'i') } });
+        // Verificar se usuário existe usando regex case-insensitive (com escape de caracteres especiais)
+        const existingUser = await User.findOne({ username: { $regex: new RegExp('^' + escapeRegExp(cleanUsername) + '$', 'i') } });
         if (existingUser) {
             return res.status(409).json({ error: 'Este nome de usuário já está em uso.' });
         }
@@ -149,7 +188,7 @@ app.post('/api/auth/login', async (req, res) => {
     const cleanUsername = username.trim().toLowerCase();
 
     try {
-        const user = await User.findOne({ username: { $regex: new RegExp('^' + cleanUsername + '$', 'i') } });
+        const user = await User.findOne({ username: { $regex: new RegExp('^' + escapeRegExp(cleanUsername) + '$', 'i') } });
         if (!user) {
             return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
         }
