@@ -478,7 +478,7 @@ function normalizePhone(jidOrPhone) {
 /**
  * Extracts structured streaming contract data from a WhatsApp conversation using Gemini.
  */
-async function extractSubscriptionsWithGemini(contactName, phone, messagesText) {
+async function extractSubscriptionsWithGemini(contactName, phone, messagesText, labels = []) {
     const geminiKey = process.env.GEMINI_API_KEY;
     if (!geminiKey) {
         const err = new Error('GEMINI_API_KEY não configurada para extração automática.');
@@ -487,11 +487,13 @@ async function extractSubscriptionsWithGemini(contactName, phone, messagesText) 
     }
 
     const todayIso = new Date().toISOString().slice(0, 10);
+    const labelsLine = labels.length > 0 ? `Etiquetas do WhatsApp Business: ${labels.join(', ')}` : '';
     const prompt = [
-        'Você é um assistente que extrai contratos de venda de contas de streaming a partir de conversas de WhatsApp.',
+        'Você é um assistente que extrai contratos de venda de contas de streaming a partir de conversas e etiquetas do WhatsApp.',
         `Data de referência (hoje): ${todayIso}.`,
         `Contato: ${contactName || 'Desconhecido'} | Telefone: ${phone}`,
-        'Analise as mensagens abaixo e retorne APENAS um JSON válido no formato:',
+        labelsLine,
+        'Analise as etiquetas e mensagens abaixo e retorne APENAS um JSON válido no formato:',
         '{',
         '  "name": "Nome do cliente",',
         '  "phone": "somente dígitos",',
@@ -507,12 +509,13 @@ async function extractSubscriptionsWithGemini(contactName, phone, messagesText) 
         '}',
         'Regras:',
         '- Cada conta de streaming que o cliente assina deve ser um item separado em "subscriptions", com sua própria data de compra (purchaseDate) e vencimento do contrato com o cliente (dueDate).',
-        '- Se não houver nenhum indício de assinatura/compra de streaming na conversa, retorne "subscriptions": [].',
-        '- Se a data de vencimento não estiver explícita mas houver indicação do prazo (ex: mensal = +30 dias, anual = +365 dias), calcule a partir de purchaseDate.',
+        '- Use também as etiquetas do WhatsApp Business (quando houver) para identificar o streaming, a categoria ou periodicidade do plano.',
+        '- Se não houver nenhum indício de assinatura/compra de streaming nem nas mensagens nem nas etiquetas, retorne "subscriptions": [].',
+        '- Se a data de vencimento não estiver explícita mas houver indicação do prazo (ex: mensal = +30 dias, anual = +365 dias), calcule a partir de purchaseDate (ou use hoje como purchaseDate se a compra for confirmada sem data).',
         '',
         'Mensagens:',
-        messagesText
-    ].join('\n');
+        messagesText || '(Sem mensagens de texto recentes; considere apenas as etiquetas se indicarem assinatura)'
+    ].filter(Boolean).join('\n');
 
     const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
     let lastErrorText = '';
@@ -782,10 +785,11 @@ app.get('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
     }
 });
 
-// 6. Sync recent WhatsApp chats and extract customer contracts via Gemini
+// 6. Sync recent WhatsApp chats and extract customer contracts via Gemini (supports WhatsApp Business labels)
 app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
     try {
-        const { instanceId } = req.body || {};
+        const { instanceId, labelFilter } = req.body || {};
+        const cleanLabelFilter = String(labelFilter || '').trim().toLowerCase();
         const instance = instanceId
             ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId })
             : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'main' })
@@ -800,6 +804,15 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             body: {}
         });
         const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
+        const labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`).catch(() => []);
+        const rawLabels = Array.isArray(labelsRes) ? labelsRes : (labelsRes?.labels || []);
+        const labelNameById = new Map();
+        rawLabels.forEach(lb => {
+            if (lb?.id && lb?.name) {
+                labelNameById.set(String(lb.id), String(lb.name));
+            }
+        });
+
         const contactsRes = await evolutionRequest(`/chat/findContacts/${instance.instanceName}`, {
             method: 'POST',
             body: {}
@@ -816,10 +829,27 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
         });
 
+        const resolveChatLabels = (chat) => {
+            const raw = Array.isArray(chat.labels) ? chat.labels : (Array.isArray(chat.labelIds) ? chat.labelIds : []);
+            return raw.map(item => {
+                if (typeof item === 'object' && item !== null) {
+                    return String(item.name || labelNameById.get(String(item.id)) || '').trim();
+                }
+                return String(labelNameById.get(String(item)) || item).trim();
+            }).filter(Boolean);
+        };
+
         const directChats = chats
             .filter(c => {
                 const jid = c.remoteJid || c.id || '';
-                return (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast';
+                if (!((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast')) {
+                    return false;
+                }
+                if (cleanLabelFilter) {
+                    const labels = resolveChatLabels(c).map(l => l.toLowerCase());
+                    return labels.some(l => l.includes(cleanLabelFilter));
+                }
+                return true;
             })
             .slice(0, 15);
 
@@ -830,6 +860,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             const jid = chat.remoteJid || chat.id;
             const phone = normalizePhone(chat.phoneNumber || jid);
             const contactName = chat.pushName || chat.name || contactNameByJid.get(jid) || contactNameByJid.get(phone) || phone;
+            const chatLabels = resolveChatLabels(chat);
 
             const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
                 method: 'POST',
@@ -853,10 +884,10 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 .reverse()
                 .join('\n');
 
-            if (!messagesText) continue;
+            if (!messagesText && chatLabels.length === 0) continue;
             chatsWithMessages++;
 
-            const extracted = await extractSubscriptionsWithGemini(contactName, phone, messagesText);
+            const extracted = await extractSubscriptionsWithGemini(contactName, phone, messagesText, chatLabels);
             const subs = Array.isArray(extracted?.subscriptions) ? extracted.subscriptions : [];
 
             for (const sub of subs) {

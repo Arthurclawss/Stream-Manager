@@ -78,6 +78,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const waNewRole = document.getElementById('wa-new-role');
     const btnWaConnect = document.getElementById('btn-wa-connect');
     const waInstancesList = document.getElementById('wa-instances-list');
+    const waLabelFilter = document.getElementById('wa-label-filter');
     const waSuggestionsTableList = document.getElementById('wa-suggestions-table-list');
     const waSuggestionsEmpty = document.getElementById('wa-suggestions-empty');
     const waSuggestionsCount = document.getElementById('wa-suggestions-count');
@@ -1700,7 +1701,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${token}`
                 },
-                body: JSON.stringify({ instanceId })
+                body: JSON.stringify({
+                    instanceId,
+                    labelFilter: waLabelFilter ? waLabelFilter.value.trim() : ''
+                })
             });
             const data = await res.json();
             if (!res.ok) {

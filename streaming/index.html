@@ -324,9 +324,12 @@
                 </section>
 
                 <section class="card customers-list-card">
-                    <div style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
+                    <div style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem;">
                         <h4 style="margin: 0;">Clientes Extraídos para Revisão</h4>
-                        <span id="wa-suggestions-count" style="font-size: 0.85rem; color: var(--text-secondary);">0 pendentes</span>
+                        <div style="display: flex; align-items: center; gap: 0.75rem;">
+                            <input type="text" id="wa-label-filter" placeholder="Filtrar por etiqueta (opcional)" style="padding: 0.4rem 0.65rem; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-size: 0.82rem; width: 210px;">
+                            <span id="wa-suggestions-count" style="font-size: 0.85rem; color: var(--text-secondary);">0 pendentes</span>
+                        </div>
                     </div>
                     <div class="table-container">
                         <table class="data-table">
