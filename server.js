@@ -475,93 +475,48 @@ function normalizePhone(jidOrPhone) {
     return String(jidOrPhone || '').split('@')[0].replace(/\D/g, '');
 }
 
+function addDaysIso(dateIso, days) {
+    const d = new Date(`${dateIso}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+}
+
 /**
- * Extracts structured streaming contract data from a WhatsApp conversation using Gemini.
+ * Deterministic extraction from WhatsApp Business labels (fast, zero AI rate limits).
+ * Uses today's date as purchaseDate and +30 days as default dueDate.
  */
-async function extractSubscriptionsWithGemini(contactName, phone, messagesText, labels = []) {
-    const geminiKey = process.env.GEMINI_API_KEY;
-    if (!geminiKey) {
-        const err = new Error('GEMINI_API_KEY não configurada para extração automática.');
-        err.statusCode = 503;
-        throw err;
-    }
+function extractSubscriptionsFromLabels(chatLabels, todayIso, defaultDueIso) {
+    if (!Array.isArray(chatLabels) || chatLabels.length === 0) return [];
 
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const labelsLine = labels.length > 0 ? `Etiquetas do WhatsApp Business: ${labels.join(', ')}` : '';
-    const prompt = [
-        'Você é um assistente que extrai contratos de venda de contas de streaming a partir de conversas e etiquetas do WhatsApp.',
-        `Data de referência (hoje): ${todayIso}.`,
-        `Contato: ${contactName || 'Desconhecido'} | Telefone: ${phone}`,
-        labelsLine,
-        'Analise as etiquetas e mensagens abaixo e retorne APENAS um JSON válido no formato:',
-        '{',
-        '  "name": "Nome do cliente",',
-        '  "phone": "somente dígitos",',
-        '  "subscriptions": [',
-        '    {',
-        '      "streamingService": "Nome do streaming (ex: Netflix, Disney+, Max, Prime Video, IPTV)",',
-        '      "category": "Categoria/Periodicidade (ex: Mensal / Tela, Anual / Família)",',
-        '      "planValue": 25.00,',
-        '      "purchaseDate": "YYYY-MM-DD",',
-        '      "dueDate": "YYYY-MM-DD"',
-        '    }',
-        '  ]',
-        '}',
-        'Regras:',
-        '- PRIORIDADE MÁXIMA DAS ETIQUETAS: Quando houver "Etiquetas do WhatsApp Business" indicando o streaming, plano ou categoria, elas têm PRIORIDADE sobre o texto da conversa para definir "streamingService" e "category". Use o texto da conversa para complementar valor, datas ou informações que não estejam na etiqueta.',
-        '- NOME DO CLIENTE: Extraia o NOME REAL da pessoa (ex: citado em "Olá João", "aqui é a Maria", comprovante Pix, ou no campo Contato acima). NUNCA preencha "name" com palavras genéricas como "Cliente", "Desconhecido", "Não informado" ou "Usuário". Se não encontrar nenhum nome real, retorne "" (vazio).',
-        '- Cada conta de streaming que o cliente assina deve ser um item separado em "subscriptions", com sua própria data de compra (purchaseDate) e vencimento do contrato com o cliente (dueDate).',
-        '- Se não houver nenhum indício de assinatura/compra de streaming nem nas etiquetas nem nas mensagens, retorne "subscriptions": [].',
-        '- Se a data de vencimento não estiver explícita mas houver indicação do prazo (ex: mensal = +30 dias, anual = +365 dias), calcule a partir de purchaseDate (ou use hoje como purchaseDate se a compra for confirmada sem data).',
-        '',
-        'Mensagens:',
-        messagesText || '(Sem mensagens de texto recentes; considere apenas as etiquetas se indicarem assinatura)'
-    ].filter(Boolean).join('\n');
+    const periodKeywords = ['mensal', 'trimestral', 'semestral', 'anual', 'semanal', 'quinzenal', 'tela', 'familia', 'família', 'revenda', 'vip'];
+    const ignoredLabels = ['novo cliente', 'novos clientes', 'pendente', 'pago', 'aguardando', 'atendimento', 'finalizado'];
 
-    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
-    let lastErrorText = '';
-    let lastStatus = 500;
+    const periodLabels = [];
+    const serviceLabels = [];
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-        for (const model of candidateModels) {
-            const res = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-                {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        contents: [{ parts: [{ text: prompt }] }],
-                        generationConfig: { responseMimeType: 'application/json' }
-                    })
-                }
-            );
+    for (const raw of chatLabels) {
+        const clean = String(raw || '').trim();
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (ignoredLabels.includes(lower)) continue;
 
-            if (res.ok) {
-                const payload = await res.json();
-                const rawJson = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-                return JSON.parse(rawJson);
-            }
-
-            lastStatus = res.status;
-            lastErrorText = await res.text();
-            if (![404, 429, 503].includes(res.status)) {
-                break;
-            }
-        }
-        if ([429, 503].includes(lastStatus) && attempt === 0) {
-            await new Promise(r => setTimeout(r, 1200));
+        if (periodKeywords.some(k => lower === k)) {
+            periodLabels.push(clean);
         } else {
-            break;
+            serviceLabels.push(clean);
         }
     }
 
-    if ([429, 503].includes(lastStatus)) {
-        const err = new Error('Limite temporário de requisições do Gemini atingido. Aguarde ~30 segundos e tente novamente.');
-        err.statusCode = 429;
-        throw err;
-    }
+    const defaultCategory = periodLabels.join(' / ') || 'Mensal';
+    const targets = serviceLabels.length > 0 ? serviceLabels : periodLabels;
 
-    throw new Error(`Gemini API HTTP ${lastStatus}: ${lastErrorText}`);
+    return targets.map(label => ({
+        streamingService: label,
+        category: defaultCategory,
+        planValue: 0,
+        purchaseDate: todayIso,
+        dueDate: defaultDueIso
+    }));
 }
 
 async function refreshInstanceState(instance) {
@@ -928,104 +883,64 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             return true;
         });
 
-        const scanLimit = 35;
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const defaultDueIso = addDaysIso(todayIso, 30);
+        const scanLimit = 100;
         const directChats = filteredChats.slice(startOffset, startOffset + scanLimit);
         const nextOffset = startOffset + directChats.length;
         const hasMore = nextOffset < filteredChats.length;
 
         let createdCount = 0;
-        let chatsWithMessages = 0;
-        const geminiQueue = [];
+        let chatsWithLabels = 0;
 
-        // Fetch messages in parallel chunks of 5 so we can scan 35 contacts quickly
-        for (let i = 0; i < directChats.length; i += 5) {
-            const chunk = directChats.slice(i, i + 5);
-            const results = await Promise.all(chunk.map(async (chat) => {
-                const jid = chat.remoteJid || chat.id;
-                const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
-                const rawContactName = savedNameByJid.get(jid)
-                    || savedNameByJid.get(phone)
-                    || chat.name
-                    || chat.pushName
-                    || contactNameByJid.get(jid)
-                    || contactNameByJid.get(phone)
-                    || '';
-                const contactName = /^\d+$/.test(rawContactName.trim()) ? '' : rawContactName.trim();
-                const chatLabels = resolveChatLabels(chat);
+        for (const chat of directChats) {
+            const jid = chat.remoteJid || chat.id;
+            const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
+            const rawContactName = savedNameByJid.get(jid)
+                || savedNameByJid.get(phone)
+                || chat.name
+                || chat.pushName
+                || contactNameByJid.get(jid)
+                || contactNameByJid.get(phone)
+                || '';
+            const contactName = /^\d+$/.test(rawContactName.trim()) ? '' : rawContactName.trim();
+            const chatLabels = resolveChatLabels(chat);
 
+            if (chatLabels.length === 0) continue;
+            chatsWithLabels++;
+
+            let resolvedPhone = phone;
+            let resolvedName = contactName;
+
+            // Only fetch recent messages if we need to resolve a @lid phone or missing name
+            if ((!resolvedName || String(jid).endsWith('@lid')) && chatsWithLabels <= 30) {
                 const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
                     method: 'POST',
-                    body: { where: { key: { remoteJid: jid } }, limit: 25 }
+                    body: { where: { key: { remoteJid: jid } }, limit: 5 }
                 }).catch(() => []);
-
                 const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
-                let msgRealPhone = '';
-                let msgPushName = '';
-                const messagesText = rawMsgs
-                    .map(m => {
-                        if (!msgRealPhone) {
-                            const alt = m?.key?.remoteJidAlt || m?.key?.senderPn || '';
-                            if (alt && !alt.endsWith('@lid')) {
-                                msgRealPhone = normalizePhone(alt);
-                            }
-                        }
-                        if (!msgPushName && !m?.key?.fromMe && m?.pushName && !/^\d+$/.test(String(m.pushName).trim())) {
-                            msgPushName = String(m.pushName).trim();
-                        }
-                        const who = m?.key?.fromMe ? 'Atendente' : 'Contato';
-                        const msg = m?.message || {};
-                        const text = msg.conversation
-                            || msg.extendedTextMessage?.text
-                            || msg.imageMessage?.caption
-                            || msg.videoMessage?.caption
-                            || msg.documentMessage?.caption
-                            || '';
-                        return text ? `${who}: ${text}` : '';
-                    })
-                    .filter(Boolean)
-                    .reverse()
-                    .join('\n');
-
-                return {
-                    contactName: contactName || msgPushName,
-                    finalPhone: msgRealPhone || phone,
-                    messagesText,
-                    chatLabels
-                };
-            }));
-
-            for (const item of results) {
-                if (item.messagesText || item.chatLabels.length > 0) {
-                    chatsWithMessages++;
-                    if (geminiQueue.length < 12) {
-                        geminiQueue.push(item);
+                for (const m of rawMsgs) {
+                    const alt = m?.key?.remoteJidAlt || m?.key?.senderPn || '';
+                    if (alt && !alt.endsWith('@lid')) {
+                        resolvedPhone = normalizePhone(alt);
                     }
+                    if (!resolvedName && !m?.key?.fromMe && m?.pushName && !/^\d+$/.test(String(m.pushName).trim())) {
+                        resolvedName = String(m.pushName).trim();
+                    }
+                    if (resolvedName && !String(jid).endsWith('@lid')) break;
                 }
             }
-        }
 
-        for (const item of geminiQueue) {
-            const { contactName, finalPhone, messagesText, chatLabels } = item;
-
-            const extracted = await extractSubscriptionsWithGemini(contactName, finalPhone, messagesText, chatLabels);
-            const subs = Array.isArray(extracted?.subscriptions) ? extracted.subscriptions : [];
-            const rawExtractedName = String(extracted?.name || contactName || '').trim();
             const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato'];
-            const cleanExtractedName = (invalidNames.includes(rawExtractedName.toLowerCase()) || /^\d+$/.test(rawExtractedName))
-                ? ''
-                : rawExtractedName;
+            const cleanName = invalidNames.includes(resolvedName.toLowerCase()) ? '' : resolvedName;
+            const subs = extractSubscriptionsFromLabels(chatLabels, todayIso, defaultDueIso);
 
             for (const sub of subs) {
-                const streamingService = String(sub.streamingService || '').trim();
-                if (!streamingService) continue;
-
-                const purchaseDate = String(sub.purchaseDate || '');
-                const resolvedPhone = normalizePhone(extracted.phone || finalPhone);
                 const exists = await WhatsappSuggestion.findOne({
                     userId: req.userId,
                     phone: resolvedPhone,
-                    streamingService,
-                    purchaseDate,
+                    streamingService: sub.streamingService,
+                    purchaseDate: sub.purchaseDate,
                     status: { $in: ['pending', 'approved'] }
                 });
                 if (exists) continue;
@@ -1033,13 +948,13 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 await WhatsappSuggestion.create({
                     id: crypto.randomUUID(),
                     userId: req.userId,
-                    name: cleanExtractedName,
+                    name: cleanName,
                     phone: resolvedPhone,
-                    streamingService,
-                    category: String(sub.category || '').trim(),
-                    planValue: Number(sub.planValue) || 0,
-                    purchaseDate,
-                    dueDate: String(sub.dueDate || ''),
+                    streamingService: sub.streamingService,
+                    category: sub.category,
+                    planValue: sub.planValue,
+                    purchaseDate: sub.purchaseDate,
+                    dueDate: sub.dueDate,
                     status: 'pending',
                     createdAt: new Date().toISOString()
                 });
@@ -1052,7 +967,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             success: true,
             added: createdCount,
             chatsChecked: directChats.length,
-            chatsWithMessages,
+            chatsWithMessages: chatsWithLabels,
             totalChats: filteredChats.length,
             nextOffset,
             hasMore,
