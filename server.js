@@ -969,6 +969,16 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         });
 
         const filteredChats = combinedChats.filter(c => {
+            const labels = resolveChatLabels(c);
+            if (labels.length === 0) {
+                return false;
+            }
+            if (cleanLabelFilter) {
+                const lowerLabels = labels.map(l => l.toLowerCase());
+                if (!lowerLabels.some(l => l.includes(cleanLabelFilter))) {
+                    return false;
+                }
+            }
             const jid = c.remoteJid || c.id || '';
             const phone = normalizePhone(c.phoneNumber || c.remoteJidAlt || phoneByJid.get(jid) || jid);
             const hasAnyKnownName = Boolean(
@@ -985,16 +995,12 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             if (savedOnly && !hasAnyKnownName) {
                 return false;
             }
-            if (cleanLabelFilter) {
-                const labels = resolveChatLabels(c).map(l => l.toLowerCase());
-                return labels.some(l => l.includes(cleanLabelFilter));
-            }
             return true;
         });
 
         const todayIso = new Date().toISOString().slice(0, 10);
         const defaultDueIso = addDaysIso(todayIso, 30);
-        const scanLimit = 40;
+        const scanLimit = 60;
         const directChats = filteredChats.slice(startOffset, startOffset + scanLimit);
         const nextOffset = startOffset + directChats.length;
         const hasMore = nextOffset < filteredChats.length;
