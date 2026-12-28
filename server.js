@@ -796,6 +796,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const phoneByJid = new Map();
         contactsList.forEach(ct => {
             const cJid = ct.remoteJid || ct.id || '';
+            const cLid = ct.lid || '';
             const savedName = (ct.name || '').trim();
             const cName = savedName || ct.pushName || ct.verifiedName || '';
             const cRealPhone = normalizePhone(ct.phoneNumber || ct.remoteJidAlt || '');
@@ -804,10 +805,19 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 const cPhone = normalizePhone(cJid);
                 if (cPhone) knownContactJids.add(cPhone);
             }
+            if (cLid) {
+                knownContactJids.add(cLid);
+                const lidDigits = normalizePhone(cLid);
+                if (lidDigits) knownContactJids.add(lidDigits);
+            }
             if (cJid && savedName) {
                 savedNameByJid.set(cJid, savedName);
                 const cPhone = normalizePhone(cJid);
                 if (cPhone) savedNameByJid.set(cPhone, savedName);
+            }
+            if (cLid && cName) {
+                contactNameByJid.set(cLid, cName);
+                if (savedName) savedNameByJid.set(cLid, savedName);
             }
             if (cJid && cName) {
                 contactNameByJid.set(cJid, cName);
@@ -866,14 +876,18 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const filteredChats = combinedChats.filter(c => {
             const jid = c.remoteJid || c.id || '';
             const phone = normalizePhone(c.phoneNumber || c.remoteJidAlt || phoneByJid.get(jid) || jid);
-            const isSavedContact = Boolean(
+            const hasAnyKnownName = Boolean(
                 (c.name && !/^\d+$/.test(String(c.name).trim()))
+                || (c.pushName && !/^\d+$/.test(String(c.pushName).trim()))
+                || (c.lastMessage?.pushName && !/^\d+$/.test(String(c.lastMessage.pushName).trim()))
                 || savedNameByJid.get(jid)
                 || savedNameByJid.get(phone)
+                || contactNameByJid.get(jid)
+                || contactNameByJid.get(phone)
                 || knownContactJids.has(jid)
                 || (phone && knownContactJids.has(phone))
             );
-            if (savedOnly && !isSavedContact) {
+            if (savedOnly && !hasAnyKnownName) {
                 return false;
             }
             if (cleanLabelFilter) {
@@ -900,20 +914,19 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 || savedNameByJid.get(phone)
                 || chat.name
                 || chat.pushName
+                || chat.lastMessage?.pushName
                 || contactNameByJid.get(jid)
                 || contactNameByJid.get(phone)
                 || '';
             const contactName = /^\d+$/.test(rawContactName.trim()) ? '' : rawContactName.trim();
             const chatLabels = resolveChatLabels(chat);
-
-            if (chatLabels.length === 0) continue;
-            chatsWithLabels++;
+            if (chatLabels.length > 0) chatsWithLabels++;
 
             let resolvedPhone = phone;
             let resolvedName = contactName;
 
-            // Only fetch recent messages if we need to resolve a @lid phone or missing name
-            if ((!resolvedName || String(jid).endsWith('@lid')) && chatsWithLabels <= 30) {
+            // Only fetch recent messages if we need to resolve a @lid phone or missing name (limit to 25 per batch for speed)
+            if ((!resolvedName || String(jid).endsWith('@lid')) && createdCount < 25) {
                 const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
                     method: 'POST',
                     body: { where: { key: { remoteJid: jid } }, limit: 5 }
@@ -933,7 +946,15 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
             const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato'];
             const cleanName = invalidNames.includes(resolvedName.toLowerCase()) ? '' : resolvedName;
-            const subs = extractSubscriptionsFromLabels(chatLabels, todayIso, defaultDueIso);
+            const subs = chatLabels.length > 0
+                ? extractSubscriptionsFromLabels(chatLabels, todayIso, defaultDueIso)
+                : [{
+                    streamingService: '',
+                    category: 'Mensal',
+                    planValue: 0,
+                    purchaseDate: todayIso,
+                    dueDate: defaultDueIso
+                }];
 
             for (const sub of subs) {
                 const exists = await WhatsappSuggestion.findOne({
