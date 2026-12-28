@@ -855,7 +855,8 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }).filter(Boolean);
         };
 
-        // Merge real chats (most recent first) + all saved contacts from findContacts
+        // Only scan real WhatsApp chats (plus contacts that have WhatsApp Business labels),
+        // so we don't scan 1000+ old phonebook entries that have no conversation.
         const seenJids = new Set();
         const combinedChats = [];
         const sortedChats = [...chats].sort((a, b) => {
@@ -873,7 +874,8 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         });
         contactsList.forEach(ct => {
             const jid = ct.remoteJid || ct.id || '';
-            if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast' && !seenJids.has(jid)) {
+            const hasLabels = Array.isArray(ct.labels) && ct.labels.length > 0;
+            if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast' && !seenJids.has(jid) && hasLabels) {
                 seenJids.add(jid);
                 combinedChats.push({
                     remoteJid: jid,
@@ -936,6 +938,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
                 const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
                 let msgRealPhone = '';
+                let msgPushName = '';
                 const messagesText = rawMsgs
                     .map(m => {
                         if (!msgRealPhone) {
@@ -943,6 +946,9 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                             if (alt && !alt.endsWith('@lid')) {
                                 msgRealPhone = normalizePhone(alt);
                             }
+                        }
+                        if (!msgPushName && !m?.key?.fromMe && m?.pushName && !/^\d+$/.test(String(m.pushName).trim())) {
+                            msgPushName = String(m.pushName).trim();
                         }
                         const who = m?.key?.fromMe ? 'Atendente' : 'Contato';
                         const msg = m?.message || {};
@@ -959,7 +965,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                     .join('\n');
 
                 return {
-                    contactName,
+                    contactName: contactName || msgPushName,
                     finalPhone: msgRealPhone || phone,
                     messagesText,
                     chatLabels

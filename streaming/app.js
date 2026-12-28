@@ -88,6 +88,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let waInstances = [];
     let waPollTimer = null;
     let waSyncOffset = 0;
+    let waSyncRunning = false;
+    let waSyncStopRequested = false;
 
     // Renewal Modal DOM Elements
     const modalSendRenewal = document.getElementById('modal-send-renewal');
@@ -1710,6 +1712,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function syncWhatsapp(instanceId, btnEl) {
+        if (waSyncRunning) {
+            waSyncStopRequested = true;
+            if (btnEl) btnEl.textContent = 'Parando...';
+            return;
+        }
+
+        waSyncRunning = true;
+        waSyncStopRequested = false;
         let currentOffset = waSyncOffset;
         let totalAdded = 0;
         let totalChecked = 0;
@@ -1717,12 +1727,12 @@ document.addEventListener('DOMContentLoaded', () => {
         let totalAvailable = 0;
 
         try {
-            while (true) {
+            while (!waSyncStopRequested) {
                 if (btnEl) {
-                    btnEl.disabled = true;
+                    btnEl.disabled = false;
                     btnEl.textContent = totalAvailable > 0
-                        ? `Extraindo (${currentOffset}/${totalAvailable})...`
-                        : 'Extraindo...';
+                        ? `Parar (${currentOffset}/${totalAvailable})`
+                        : 'Parar Extração';
                 }
 
                 const res = await fetch('/api/whatsapp/sync', {
@@ -1751,10 +1761,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 renderWhatsappSuggestions(data.suggestions || []);
 
-                if (!data.hasMore || !data.nextOffset || data.nextOffset <= currentOffset) {
-                    waSyncOffset = 0;
-                    if (btnWaResetOffset) btnWaResetOffset.classList.add('hidden');
-                    alert(`Extração concluída: ${totalChecked} de ${totalAvailable} contatos verificados (${totalWithMsgs} com mensagens/etiquetas), ${totalAdded} nova(s) sugestão(ões).`);
+                if (waSyncStopRequested || !data.hasMore || !data.nextOffset || data.nextOffset <= currentOffset) {
+                    waSyncOffset = waSyncStopRequested ? (data.nextOffset || 0) : 0;
+                    if (btnWaResetOffset) {
+                        if (waSyncOffset > 0) btnWaResetOffset.classList.remove('hidden');
+                        else btnWaResetOffset.classList.add('hidden');
+                    }
+                    const prefix = waSyncStopRequested ? 'Extração pausada' : 'Extração concluída';
+                    alert(`${prefix}: ${totalChecked} de ${totalAvailable} conversas verificadas (${totalWithMsgs} com mensagens/etiquetas), ${totalAdded} nova(s) sugestão(ões).`);
                     break;
                 }
 
@@ -1764,6 +1778,8 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (e) {
             alert('Erro ao sincronizar conversas do WhatsApp.');
         } finally {
+            waSyncRunning = false;
+            waSyncStopRequested = false;
             if (btnEl) {
                 btnEl.disabled = false;
                 btnEl.innerHTML = '<i data-lucide="refresh-cw"></i> Extrair Clientes';
@@ -1789,8 +1805,30 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderWhatsappSuggestions(list) {
         if (!waSuggestionsTableList) return;
         waSuggestionsTableList.innerHTML = '';
+
+        // Group suggestions by customer (phone or name) so a customer with multiple plans appears once
+        const groups = [];
+        const groupMap = new Map();
+        const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado'];
+
+        list.forEach(item => {
+            const cleanPhone = String(item.phone || '').replace(/\D/g, '');
+            const rawName = String(item.name || '').trim();
+            const safeName = invalidNames.includes(rawName.toLowerCase()) ? '' : rawName;
+            const key = cleanPhone ? `p_${cleanPhone}` : (safeName ? `n_${safeName.toLowerCase()}` : `id_${item.id}`);
+
+            if (!groupMap.has(key)) {
+                const g = { key, name: safeName, phone: cleanPhone, items: [] };
+                groupMap.set(key, g);
+                groups.push(g);
+            }
+            const grp = groupMap.get(key);
+            if (!grp.name && safeName) grp.name = safeName;
+            grp.items.push(item);
+        });
+
         if (waSuggestionsCount) {
-            waSuggestionsCount.textContent = `${list.length} pendente${list.length === 1 ? '' : 's'}`;
+            waSuggestionsCount.textContent = `${groups.length} cliente${groups.length === 1 ? '' : 's'} (${list.length} plano${list.length === 1 ? '' : 's'})`;
         }
 
         if (btnWaApproveAll) {
@@ -1798,114 +1836,134 @@ document.addEventListener('DOMContentLoaded', () => {
             else btnWaApproveAll.classList.add('hidden');
         }
 
-        if (!list.length) {
+        if (!groups.length) {
             waSuggestionsEmpty.classList.remove('hidden');
             return;
         }
         waSuggestionsEmpty.classList.add('hidden');
 
         const inputStyle = 'background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 8px; padding: 0.45rem 0.6rem; font-size: 0.85rem; width: 100%; box-sizing: border-box; color-scheme: dark light;';
-        list.forEach(item => {
-            const tr = document.createElement('tr');
-            tr.dataset.suggestionId = item.id;
-            const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado'];
-            const safeName = invalidNames.includes(String(item.name || '').trim().toLowerCase()) ? '' : (item.name || '');
-            tr.innerHTML = `
-                <td style="min-width: 155px;"><input type="text" class="wa-edit-name" placeholder="Nome do cliente" value="${safeName.replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
-                <td style="min-width: 145px;"><input type="text" class="wa-edit-phone" placeholder="Telefone" value="${(item.phone || '').replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
-                <td style="min-width: 125px;"><input type="text" class="wa-edit-service" placeholder="Streaming" value="${(item.streamingService || '').replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
-                <td style="min-width: 145px;"><input type="text" class="wa-edit-category" placeholder="Categoria" value="${(item.category || '').replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
-                <td style="min-width: 105px;"><input type="number" step="0.01" class="wa-edit-value" value="${Number(item.planValue || 0)}" style="${inputStyle}"></td>
-                <td style="min-width: 140px;"><input type="date" class="wa-edit-purchase" value="${item.purchaseDate || ''}" style="${inputStyle}"></td>
-                <td style="min-width: 140px;"><input type="date" class="wa-edit-due" value="${item.dueDate || ''}" style="${inputStyle}"></td>
-                <td style="white-space: nowrap;">
-                    <div class="table-actions" style="display: flex; gap: 6px;">
-                        <button type="button" class="btn btn-primary btn-wa-approve" title="Aprovar e adicionar aos clientes" style="padding: 0.42rem 0.75rem; font-size: 0.78rem; background: #22c55e; border-color: #22c55e; color: #fff; border-radius: 7px;">
-                            Aprovar
-                        </button>
-                        <button type="button" class="btn btn-secondary btn-wa-reject" title="Descartar sugestão" style="padding: 0.42rem 0.75rem; font-size: 0.78rem; color: #ef4444; border-radius: 7px;">
-                            Descartar
-                        </button>
-                    </div>
-                </td>
-            `;
 
-            tr.querySelector('.btn-wa-approve').addEventListener('click', async () => {
-                const payload = {
-                    name: tr.querySelector('.wa-edit-name').value.trim(),
-                    phone: tr.querySelector('.wa-edit-phone').value.trim().replace(/\D/g, ''),
-                    streamingService: tr.querySelector('.wa-edit-service').value.trim(),
-                    category: tr.querySelector('.wa-edit-category').value.trim(),
-                    planValue: parseFloat(tr.querySelector('.wa-edit-value').value) || 0,
-                    purchaseDate: tr.querySelector('.wa-edit-purchase').value,
-                    dueDate: tr.querySelector('.wa-edit-due').value,
-                    status: 'approved'
-                };
+        groups.forEach(grp => {
+            const firstItem = grp.items[0];
+            grp.items.forEach((item, idx) => {
+                const tr = document.createElement('tr');
+                tr.dataset.suggestionId = item.id;
+                tr.dataset.groupKey = grp.key;
+                const isFirst = idx === 0;
+                const rowSpan = grp.items.length;
 
-                const newSub = {
-                    id: `sub_${Date.now()}`,
-                    accountId: '',
-                    streamingService: payload.streamingService,
-                    category: payload.category,
-                    planValue: payload.planValue,
-                    purchaseDate: payload.purchaseDate,
-                    dueDate: payload.dueDate
-                };
+                tr.innerHTML = `
+                    ${isFirst ? `
+                        <td rowspan="${rowSpan}" style="min-width: 155px; vertical-align: top;">
+                            <input type="text" class="wa-edit-name" data-group-key="${grp.key}" placeholder="Nome do cliente" value="${(grp.name || '').replace(/"/g, '&quot;')}" style="${inputStyle}">
+                            ${rowSpan > 1 ? `<div style="font-size: 0.72rem; color: var(--text-secondary); margin-top: 4px;">${rowSpan} planos</div>` : ''}
+                        </td>
+                        <td rowspan="${rowSpan}" style="min-width: 145px; vertical-align: top;">
+                            <input type="text" class="wa-edit-phone" data-group-key="${grp.key}" placeholder="Telefone" value="${(grp.phone || '').replace(/"/g, '&quot;')}" style="${inputStyle}">
+                        </td>
+                    ` : ''}
+                    <td style="min-width: 125px;"><input type="text" class="wa-edit-service" placeholder="Streaming" value="${(item.streamingService || '').replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
+                    <td style="min-width: 145px;"><input type="text" class="wa-edit-category" placeholder="Categoria" value="${(item.category || '').replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
+                    <td style="min-width: 105px;"><input type="number" step="0.01" class="wa-edit-value" value="${Number(item.planValue || 0)}" style="${inputStyle}"></td>
+                    <td style="min-width: 140px;"><input type="date" class="wa-edit-purchase" value="${item.purchaseDate || ''}" style="${inputStyle}"></td>
+                    <td style="min-width: 140px;"><input type="date" class="wa-edit-due" value="${item.dueDate || ''}" style="${inputStyle}"></td>
+                    ${isFirst ? `
+                        <td rowspan="${rowSpan}" style="white-space: nowrap; vertical-align: top;">
+                            <div class="table-actions" style="display: flex; gap: 6px;">
+                                <button type="button" class="btn btn-primary btn-wa-approve-group" title="Aprovar cliente com todos os planos" style="padding: 0.42rem 0.75rem; font-size: 0.78rem; background: #22c55e; border-color: #22c55e; color: #fff; border-radius: 7px;">
+                                    Aprovar
+                                </button>
+                                <button type="button" class="btn btn-secondary btn-wa-reject-group" title="Descartar cliente" style="padding: 0.42rem 0.75rem; font-size: 0.78rem; color: #ef4444; border-radius: 7px;">
+                                    Descartar
+                                </button>
+                            </div>
+                        </td>
+                    ` : ''}
+                `;
 
-                const existingCust = payload.phone
-                    ? customers.find(c => String(c.phone || '').replace(/\D/g, '').endsWith(payload.phone.slice(-8)))
-                    : null;
+                if (isFirst) {
+                    tr.querySelector('.btn-wa-approve-group').addEventListener('click', async () => {
+                        const groupRows = Array.from(waSuggestionsTableList.querySelectorAll(`tr[data-group-key="${grp.key}"]`));
+                        const nameVal = tr.querySelector('.wa-edit-name').value.trim();
+                        const phoneVal = tr.querySelector('.wa-edit-phone').value.trim().replace(/\D/g, '');
 
-                if (existingCust) {
-                    const subs = getCustomerSubscriptions(existingCust);
-                    subs.push(newSub);
-                    existingCust.subscriptions = subs;
-                } else {
-                    customers.push({
-                        id: Date.now(),
-                        name: payload.name,
-                        phone: payload.phone,
-                        accountId: '',
-                        streamingService: payload.streamingService,
-                        category: payload.category,
-                        planValue: payload.planValue,
-                        purchaseDate: payload.purchaseDate,
-                        startDate: payload.purchaseDate,
-                        dueDate: payload.dueDate,
-                        subscriptions: [newSub]
+                        const itemsPayload = groupRows.map(r => ({
+                            id: r.dataset.suggestionId,
+                            name: nameVal,
+                            phone: phoneVal,
+                            streamingService: r.querySelector('.wa-edit-service').value.trim(),
+                            category: r.querySelector('.wa-edit-category').value.trim(),
+                            planValue: parseFloat(r.querySelector('.wa-edit-value').value) || 0,
+                            purchaseDate: r.querySelector('.wa-edit-purchase').value,
+                            dueDate: r.querySelector('.wa-edit-due').value
+                        }));
+
+                        const newSubs = itemsPayload.map((p, sIdx) => ({
+                            id: `sub_${Date.now()}_${sIdx}`,
+                            accountId: '',
+                            streamingService: p.streamingService,
+                            category: p.category,
+                            planValue: p.planValue,
+                            purchaseDate: p.purchaseDate,
+                            dueDate: p.dueDate
+                        }));
+
+                        const existingCust = phoneVal
+                            ? customers.find(c => String(c.phone || '').replace(/\D/g, '').endsWith(phoneVal.slice(-8)))
+                            : null;
+
+                        if (existingCust) {
+                            const subs = getCustomerSubscriptions(existingCust);
+                            existingCust.subscriptions = [...subs, ...newSubs];
+                        } else {
+                            const firstSub = newSubs[0] || {};
+                            customers.push({
+                                id: Date.now(),
+                                name: nameVal || firstItem.phone || 'Cliente',
+                                phone: phoneVal,
+                                accountId: '',
+                                streamingService: firstSub.streamingService || '',
+                                category: firstSub.category || '',
+                                planValue: firstSub.planValue || 0,
+                                purchaseDate: firstSub.purchaseDate || '',
+                                startDate: firstSub.purchaseDate || '',
+                                dueDate: firstSub.dueDate || '',
+                                subscriptions: newSubs
+                            });
+                        }
+                        await saveCustomers();
+
+                        await fetch('/api/whatsapp/suggestions/approve-all', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Authorization': `Bearer ${token}`
+                            },
+                            body: JSON.stringify({ items: itemsPayload })
+                        });
+
+                        updateUI();
+                        renderNotificationsUI();
+                        await loadWhatsappSuggestions();
+                    });
+
+                    tr.querySelector('.btn-wa-reject-group').addEventListener('click', async () => {
+                        const groupRows = Array.from(waSuggestionsTableList.querySelectorAll(`tr[data-group-key="${grp.key}"]`));
+                        await Promise.all(groupRows.map(r => fetch(`/api/whatsapp/suggestions/${r.dataset.suggestionId}`, {
+                            method: 'PATCH',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Authorization': `Bearer ${token}`
+                            },
+                            body: JSON.stringify({ status: 'rejected' })
+                        })));
+                        await loadWhatsappSuggestions();
                     });
                 }
-                await saveCustomers();
 
-                await fetch(`/api/whatsapp/suggestions/${item.id}`, {
-                    method: 'PATCH',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${token}`
-                    },
-                    body: JSON.stringify(payload)
-                });
-
-                tr.remove();
-                updateUI();
-                renderNotificationsUI();
-                loadWhatsappSuggestions();
+                waSuggestionsTableList.appendChild(tr);
             });
-
-            tr.querySelector('.btn-wa-reject').addEventListener('click', async () => {
-                await fetch(`/api/whatsapp/suggestions/${item.id}`, {
-                    method: 'PATCH',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${token}`
-                    },
-                    body: JSON.stringify({ status: 'rejected' })
-                });
-                tr.remove();
-                loadWhatsappSuggestions();
-            });
-
-            waSuggestionsTableList.appendChild(tr);
         });
 
         if (window.lucide) lucide.createIcons();
@@ -1922,16 +1980,22 @@ document.addEventListener('DOMContentLoaded', () => {
                 btnWaApproveAll.textContent = 'Aprovando...';
             }
 
-            const items = rows.map(tr => ({
-                id: tr.dataset.suggestionId,
-                name: tr.querySelector('.wa-edit-name').value.trim(),
-                phone: tr.querySelector('.wa-edit-phone').value.trim().replace(/\D/g, ''),
-                streamingService: tr.querySelector('.wa-edit-service').value.trim(),
-                category: tr.querySelector('.wa-edit-category').value.trim(),
-                planValue: parseFloat(tr.querySelector('.wa-edit-value').value) || 0,
-                purchaseDate: tr.querySelector('.wa-edit-purchase').value,
-                dueDate: tr.querySelector('.wa-edit-due').value
-            }));
+            const items = rows.map(tr => {
+                const gKey = tr.dataset.groupKey;
+                const firstRow = waSuggestionsTableList.querySelector(`tr[data-group-key="${gKey}"]`);
+                const nameInput = firstRow ? firstRow.querySelector('.wa-edit-name') : tr.querySelector('.wa-edit-name');
+                const phoneInput = firstRow ? firstRow.querySelector('.wa-edit-phone') : tr.querySelector('.wa-edit-phone');
+                return {
+                    id: tr.dataset.suggestionId,
+                    name: nameInput ? nameInput.value.trim() : '',
+                    phone: phoneInput ? phoneInput.value.trim().replace(/\D/g, '') : '',
+                    streamingService: tr.querySelector('.wa-edit-service').value.trim(),
+                    category: tr.querySelector('.wa-edit-category').value.trim(),
+                    planValue: parseFloat(tr.querySelector('.wa-edit-value').value) || 0,
+                    purchaseDate: tr.querySelector('.wa-edit-purchase').value,
+                    dueDate: tr.querySelector('.wa-edit-due').value
+                };
+            });
 
             items.forEach(payload => {
                 const newSub = {
