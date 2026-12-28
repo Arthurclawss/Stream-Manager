@@ -848,7 +848,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }).filter(Boolean);
         };
 
-        // Prioritize real chats (most recent first) and only add saved contacts that have labels
+        // Merge real chats (most recent first) + all saved contacts from findContacts
         const seenJids = new Set();
         const combinedChats = [];
         const sortedChats = [...chats].sort((a, b) => {
@@ -866,13 +866,14 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         });
         contactsList.forEach(ct => {
             const jid = ct.remoteJid || ct.id || '';
-            const hasLabels = Array.isArray(ct.labels) && ct.labels.length > 0;
-            if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast' && !seenJids.has(jid) && hasLabels) {
+            if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast' && !seenJids.has(jid)) {
                 seenJids.add(jid);
                 combinedChats.push({
                     remoteJid: jid,
                     pushName: ct.pushName || ct.name || ct.verifiedName || '',
-                    name: ct.name || '',
+                    name: ct.name || ct.pushName || ct.verifiedName || '',
+                    phoneNumber: ct.phoneNumber || '',
+                    remoteJidAlt: ct.remoteJidAlt || '',
                     labels: ct.labels || []
                 });
             }
@@ -880,8 +881,8 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         const filteredChats = combinedChats.filter(c => {
             const jid = c.remoteJid || c.id || '';
-            const phone = normalizePhone(c.phoneNumber || jid);
-            const hasSavedName = Boolean(c.name || contactNameByJid.get(jid) || contactNameByJid.get(phone));
+            const phone = normalizePhone(c.phoneNumber || c.remoteJidAlt || phoneByJid.get(jid) || jid);
+            const hasSavedName = Boolean(c.name || c.pushName || contactNameByJid.get(jid) || contactNameByJid.get(phone));
             if (savedOnly && !hasSavedName) {
                 return false;
             }
@@ -892,53 +893,74 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             return true;
         });
 
-        const directChats = filteredChats.slice(startOffset, startOffset + batchSize);
+        const scanLimit = 35;
+        const directChats = filteredChats.slice(startOffset, startOffset + scanLimit);
         const nextOffset = startOffset + directChats.length;
         const hasMore = nextOffset < filteredChats.length;
 
         let createdCount = 0;
         let chatsWithMessages = 0;
+        const geminiQueue = [];
 
-        for (const chat of directChats) {
-            const jid = chat.remoteJid || chat.id;
-            const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
-            const rawContactName = chat.pushName || chat.name || contactNameByJid.get(jid) || contactNameByJid.get(phone) || '';
-            const contactName = /^\d+$/.test(rawContactName.trim()) ? '' : rawContactName.trim();
-            const chatLabels = resolveChatLabels(chat);
+        // Fetch messages in parallel chunks of 5 so we can scan 35 contacts quickly
+        for (let i = 0; i < directChats.length; i += 5) {
+            const chunk = directChats.slice(i, i + 5);
+            const results = await Promise.all(chunk.map(async (chat) => {
+                const jid = chat.remoteJid || chat.id;
+                const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
+                const rawContactName = chat.pushName || chat.name || contactNameByJid.get(jid) || contactNameByJid.get(phone) || '';
+                const contactName = /^\d+$/.test(rawContactName.trim()) ? '' : rawContactName.trim();
+                const chatLabels = resolveChatLabels(chat);
 
-            const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
-                method: 'POST',
-                body: { where: { key: { remoteJid: jid } }, limit: 25 }
-            }).catch(() => []);
+                const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
+                    method: 'POST',
+                    body: { where: { key: { remoteJid: jid } }, limit: 25 }
+                }).catch(() => []);
 
-            const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
-            let msgRealPhone = '';
-            const messagesText = rawMsgs
-                .map(m => {
-                    if (!msgRealPhone) {
-                        const alt = m?.key?.remoteJidAlt || m?.key?.senderPn || '';
-                        if (alt && !alt.endsWith('@lid')) {
-                            msgRealPhone = normalizePhone(alt);
+                const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
+                let msgRealPhone = '';
+                const messagesText = rawMsgs
+                    .map(m => {
+                        if (!msgRealPhone) {
+                            const alt = m?.key?.remoteJidAlt || m?.key?.senderPn || '';
+                            if (alt && !alt.endsWith('@lid')) {
+                                msgRealPhone = normalizePhone(alt);
+                            }
                         }
+                        const who = m?.key?.fromMe ? 'Atendente' : 'Contato';
+                        const msg = m?.message || {};
+                        const text = msg.conversation
+                            || msg.extendedTextMessage?.text
+                            || msg.imageMessage?.caption
+                            || msg.videoMessage?.caption
+                            || msg.documentMessage?.caption
+                            || '';
+                        return text ? `${who}: ${text}` : '';
+                    })
+                    .filter(Boolean)
+                    .reverse()
+                    .join('\n');
+
+                return {
+                    contactName,
+                    finalPhone: msgRealPhone || phone,
+                    messagesText,
+                    chatLabels
+                };
+            }));
+
+            for (const item of results) {
+                if (item.messagesText || item.chatLabels.length > 0) {
+                    chatsWithMessages++;
+                    if (geminiQueue.length < 12) {
+                        geminiQueue.push(item);
                     }
-                    const who = m?.key?.fromMe ? 'Atendente' : 'Contato';
-                    const msg = m?.message || {};
-                    const text = msg.conversation
-                        || msg.extendedTextMessage?.text
-                        || msg.imageMessage?.caption
-                        || msg.videoMessage?.caption
-                        || msg.documentMessage?.caption
-                        || '';
-                    return text ? `${who}: ${text}` : '';
-                })
-                .filter(Boolean)
-                .reverse()
-                .join('\n');
+                }
+            }
+        }
 
-            const finalPhone = msgRealPhone || phone;
-
-            if (!messagesText && chatLabels.length === 0) continue;
-            chatsWithMessages++;
+        for (const item of geminiQueue) {
+            const { contactName, finalPhone, messagesText, chatLabels } = item;
 
             const extracted = await extractSubscriptionsWithGemini(contactName, finalPhone, messagesText, chatLabels);
             const subs = Array.isArray(extracted?.subscriptions) ? extracted.subscriptions : [];
