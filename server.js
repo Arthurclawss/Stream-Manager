@@ -123,6 +123,15 @@ const WhatsappSuggestionSchema = new mongoose.Schema({
 });
 const WhatsappSuggestion = mongoose.model('WhatsappSuggestion', WhatsappSuggestionSchema);
 
+const WhatsappChatLabelSchema = new mongoose.Schema({
+    instanceName: { type: String, required: true, index: true },
+    remoteJid: { type: String, required: true },
+    labels: { type: Array, default: [] },
+    updatedAt: { type: String, default: () => new Date().toISOString() }
+});
+WhatsappChatLabelSchema.index({ instanceName: 1, remoteJid: 1 }, { unique: true });
+const WhatsappChatLabel = mongoose.model('WhatsappChatLabel', WhatsappChatLabelSchema);
+
 // Cryptography Helpers
 function hashPassword(password, salt) {
     return crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex');
@@ -732,7 +741,7 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
                     enabled: true,
                     url: fullWebhookUrl,
                     webhookByEvents: false,
-                    events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT']
+                    events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
                 }
             }).catch(err => console.warn('Webhook set warning:', err.message));
         }
@@ -830,6 +839,25 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
                     updatedAt: new Date().toISOString()
                 }
             );
+        } else if (event.includes('labels') && instanceName) {
+            const assocList = Array.isArray(data) ? data : [data];
+            for (const item of assocList) {
+                const jid = item?.chatId || item?.remoteJid || item?.key?.remoteJid || '';
+                const labelId = item?.labelId || item?.id || '';
+                const type = item?.type || '';
+                if (!jid || !labelId) continue;
+
+                const doc = await WhatsappChatLabel.findOne({ instanceName, remoteJid: jid });
+                const current = new Set(doc?.labels || []);
+                if (type === 'remove') current.delete(String(labelId));
+                else current.add(String(labelId));
+
+                await WhatsappChatLabel.findOneAndUpdate(
+                    { instanceName, remoteJid: jid },
+                    { labels: Array.from(current), updatedAt: new Date().toISOString() },
+                    { upsert: true }
+                );
+            }
         }
         res.json({ received: true });
     } catch (e) {
@@ -925,14 +953,28 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
         });
 
+        const storedChatLabels = await WhatsappChatLabel.find({ instanceName: instance.instanceName });
+        const storedLabelsByJid = new Map();
+        storedChatLabels.forEach(doc => {
+            if (doc.remoteJid && Array.isArray(doc.labels)) {
+                storedLabelsByJid.set(doc.remoteJid, doc.labels);
+            }
+        });
+
         const resolveChatLabels = (chat) => {
-            const raw = Array.isArray(chat.labels) ? chat.labels : (Array.isArray(chat.labelIds) ? chat.labelIds : []);
-            return raw.map(item => {
+            const jid = chat.remoteJid || chat.id || '';
+            const raw = [
+                ...(Array.isArray(chat.labels) ? chat.labels : []),
+                ...(Array.isArray(chat.labelIds) ? chat.labelIds : []),
+                ...(storedLabelsByJid.get(jid) || [])
+            ];
+            const resolved = raw.map(item => {
                 if (typeof item === 'object' && item !== null) {
                     return String(item.name || labelNameById.get(String(item.id)) || '').trim();
                 }
                 return String(labelNameById.get(String(item)) || item).trim();
             }).filter(Boolean);
+            return Array.from(new Set(resolved));
         };
 
         // Only scan real WhatsApp chats (plus contacts that have WhatsApp Business labels),
@@ -968,17 +1010,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
         });
 
-        const filteredChats = combinedChats.filter(c => {
-            const labels = resolveChatLabels(c);
-            if (labels.length === 0) {
-                return false;
-            }
-            if (cleanLabelFilter) {
-                const lowerLabels = labels.map(l => l.toLowerCase());
-                if (!lowerLabels.some(l => l.includes(cleanLabelFilter))) {
-                    return false;
-                }
-            }
+        const baseCandidates = combinedChats.filter(c => {
             const jid = c.remoteJid || c.id || '';
             const phone = normalizePhone(c.phoneNumber || c.remoteJidAlt || phoneByJid.get(jid) || jid);
             const hasAnyKnownName = Boolean(
@@ -997,6 +1029,21 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
             return true;
         });
+
+        const labeledCandidates = baseCandidates.filter(c => {
+            const labels = resolveChatLabels(c);
+            if (labels.length === 0) return false;
+            if (cleanLabelFilter) {
+                return labels.some(l => l.toLowerCase().includes(cleanLabelFilter));
+            }
+            return true;
+        });
+
+        // If Evolution API findChats didn't expose chat.labels and no labelFilter was specified,
+        // fall back to recent chats so the user doesn't get 0/0.
+        const filteredChats = (labeledCandidates.length > 0 || cleanLabelFilter)
+            ? labeledCandidates
+            : baseCandidates;
 
         const todayIso = new Date().toISOString().slice(0, 10);
         const defaultDueIso = addDaysIso(todayIso, 30);
@@ -1087,10 +1134,18 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         for (const item of preparedChats) {
             const { cleanName, resolvedPhone, chatLabels } = item;
-            if (chatLabels.length === 0) continue;
-            chatsWithLabels++;
+            if (labeledCandidates.length > 0 && chatLabels.length === 0) continue;
+            if (chatLabels.length > 0) chatsWithLabels++;
 
-            const subs = extractSubscriptionsFromLabels(chatLabels, todayIso);
+            const subs = chatLabels.length > 0
+                ? extractSubscriptionsFromLabels(chatLabels, todayIso)
+                : [{
+                    streamingService: '',
+                    category: 'Mensal (30d)',
+                    planValue: 0,
+                    purchaseDate: todayIso,
+                    dueDate: defaultDueIso
+                }];
 
             for (const sub of subs) {
                 const exists = await WhatsappSuggestion.findOne({
