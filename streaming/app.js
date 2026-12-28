@@ -78,12 +78,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const waNewRole = document.getElementById('wa-new-role');
     const btnWaConnect = document.getElementById('btn-wa-connect');
     const waInstancesList = document.getElementById('wa-instances-list');
+    const waSavedOnly = document.getElementById('wa-saved-only');
     const waLabelFilter = document.getElementById('wa-label-filter');
+    const btnWaApproveAll = document.getElementById('btn-wa-approve-all');
     const waSuggestionsTableList = document.getElementById('wa-suggestions-table-list');
     const waSuggestionsEmpty = document.getElementById('wa-suggestions-empty');
     const waSuggestionsCount = document.getElementById('wa-suggestions-count');
     let waInstances = [];
     let waPollTimer = null;
+    let waSyncOffset = 0;
 
     // Renewal Modal DOM Elements
     const modalSendRenewal = document.getElementById('modal-send-renewal');
@@ -1534,6 +1537,15 @@ document.addEventListener('DOMContentLoaded', () => {
     function setupWhatsappTab() {
         if (!btnWaConnect) return;
         btnWaConnect.addEventListener('click', () => connectWhatsapp());
+        if (waSavedOnly) {
+            waSavedOnly.addEventListener('change', () => { waSyncOffset = 0; });
+        }
+        if (waLabelFilter) {
+            waLabelFilter.addEventListener('input', () => { waSyncOffset = 0; });
+        }
+        if (btnWaApproveAll) {
+            btnWaApproveAll.addEventListener('click', approveAllSuggestions);
+        }
     }
 
     function renderWhatsappInstances(data) {
@@ -1703,7 +1715,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 },
                 body: JSON.stringify({
                     instanceId,
-                    labelFilter: waLabelFilter ? waLabelFilter.value.trim() : ''
+                    labelFilter: waLabelFilter ? waLabelFilter.value.trim() : '',
+                    savedOnly: waSavedOnly ? waSavedOnly.checked : false,
+                    offset: waSyncOffset
                 })
             });
             const data = await res.json();
@@ -1711,8 +1725,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert(data.error || 'Erro ao extrair clientes.');
                 return;
             }
+            waSyncOffset = data.hasMore ? (data.nextOffset || 0) : 0;
             renderWhatsappSuggestions(data.suggestions || []);
-            alert(`Sincronização concluída: ${data.chatsChecked || 0} conversas encontradas (${data.chatsWithMessages || 0} com mensagens lidas), ${data.added || 0} nova(s) sugestão(ões).`);
+            const moreMsg = data.hasMore
+                ? ` (${data.nextOffset}/${data.totalChats} verificadas — clique novamente para analisar as próximas)`
+                : ` (${data.totalChats || data.chatsChecked || 0} no total)`;
+            alert(`Sincronização concluída: ${data.chatsChecked || 0} conversas verificadas${moreMsg}, ${data.added || 0} nova(s) sugestão(ões).`);
         } catch (e) {
             alert('Erro ao sincronizar conversas do WhatsApp.');
         } finally {
@@ -1745,6 +1763,11 @@ document.addEventListener('DOMContentLoaded', () => {
             waSuggestionsCount.textContent = `${list.length} pendente${list.length === 1 ? '' : 's'}`;
         }
 
+        if (btnWaApproveAll) {
+            if (list.length > 0) btnWaApproveAll.classList.remove('hidden');
+            else btnWaApproveAll.classList.add('hidden');
+        }
+
         if (!list.length) {
             waSuggestionsEmpty.classList.remove('hidden');
             return;
@@ -1754,6 +1777,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const inputStyle = 'background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 6px; padding: 0.35rem 0.5rem; font-size: 0.85rem;';
         list.forEach(item => {
             const tr = document.createElement('tr');
+            tr.dataset.suggestionId = item.id;
             tr.innerHTML = `
                 <td><input type="text" class="wa-edit-name" value="${(item.name || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 130px;"></td>
                 <td><input type="text" class="wa-edit-phone" value="${(item.phone || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 115px;"></td>
@@ -1853,6 +1877,88 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         if (window.lucide) lucide.createIcons();
+    }
+
+    async function approveAllSuggestions() {
+        if (!waSuggestionsTableList) return;
+        const rows = Array.from(waSuggestionsTableList.querySelectorAll('tr[data-suggestion-id]'));
+        if (rows.length === 0) return;
+
+        try {
+            if (btnWaApproveAll) {
+                btnWaApproveAll.disabled = true;
+                btnWaApproveAll.textContent = 'Aprovando...';
+            }
+
+            const items = rows.map(tr => ({
+                id: tr.dataset.suggestionId,
+                name: tr.querySelector('.wa-edit-name').value.trim(),
+                phone: tr.querySelector('.wa-edit-phone').value.trim().replace(/\D/g, ''),
+                streamingService: tr.querySelector('.wa-edit-service').value.trim(),
+                category: tr.querySelector('.wa-edit-category').value.trim(),
+                planValue: parseFloat(tr.querySelector('.wa-edit-value').value) || 0,
+                purchaseDate: tr.querySelector('.wa-edit-purchase').value,
+                dueDate: tr.querySelector('.wa-edit-due').value
+            }));
+
+            items.forEach(payload => {
+                const newSub = {
+                    id: `sub_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+                    accountId: '',
+                    streamingService: payload.streamingService,
+                    category: payload.category,
+                    planValue: payload.planValue,
+                    purchaseDate: payload.purchaseDate,
+                    dueDate: payload.dueDate
+                };
+
+                const existingCust = payload.phone
+                    ? customers.find(c => String(c.phone || '').replace(/\D/g, '').endsWith(payload.phone.slice(-8)))
+                    : null;
+
+                if (existingCust) {
+                    const subs = getCustomerSubscriptions(existingCust);
+                    subs.push(newSub);
+                    existingCust.subscriptions = subs;
+                } else {
+                    customers.push({
+                        id: Date.now() + Math.floor(Math.random() * 10000),
+                        name: payload.name,
+                        phone: payload.phone,
+                        accountId: '',
+                        streamingService: payload.streamingService,
+                        category: payload.category,
+                        planValue: payload.planValue,
+                        purchaseDate: payload.purchaseDate,
+                        startDate: payload.purchaseDate,
+                        dueDate: payload.dueDate,
+                        subscriptions: [newSub]
+                    });
+                }
+            });
+
+            await saveCustomers();
+
+            await fetch('/api/whatsapp/suggestions/approve-all', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({ items })
+            });
+
+            updateUI();
+            renderNotificationsUI();
+            await loadWhatsappSuggestions();
+        } catch (e) {
+            alert('Erro ao aprovar todas as sugestões.');
+        } finally {
+            if (btnWaApproveAll) {
+                btnWaApproveAll.disabled = false;
+                btnWaApproveAll.textContent = 'Aprovar Tudo';
+            }
+        }
     }
 
     // Helper to style platform logo backgrounds

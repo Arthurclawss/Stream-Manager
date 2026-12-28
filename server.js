@@ -785,11 +785,14 @@ app.get('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
     }
 });
 
-// 6. Sync recent WhatsApp chats and extract customer contracts via Gemini (supports WhatsApp Business labels)
+// 6. Sync recent WhatsApp chats and extract customer contracts via Gemini (supports WhatsApp Business labels & saved contacts)
 app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
     try {
-        const { instanceId, labelFilter } = req.body || {};
+        const { instanceId, labelFilter, savedOnly, offset = 0 } = req.body || {};
         const cleanLabelFilter = String(labelFilter || '').trim().toLowerCase();
+        const startOffset = Math.max(0, parseInt(offset, 10) || 0);
+        const batchSize = 15;
+
         const instance = instanceId
             ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId })
             : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'main' })
@@ -839,19 +842,46 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }).filter(Boolean);
         };
 
-        const directChats = chats
-            .filter(c => {
-                const jid = c.remoteJid || c.id || '';
-                if (!((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast')) {
-                    return false;
-                }
-                if (cleanLabelFilter) {
-                    const labels = resolveChatLabels(c).map(l => l.toLowerCase());
-                    return labels.some(l => l.includes(cleanLabelFilter));
-                }
-                return true;
-            })
-            .slice(0, 15);
+        // Merge chats with saved contacts so saved customers not in top chats are also reachable
+        const seenJids = new Set();
+        const combinedChats = [];
+        chats.forEach(c => {
+            const jid = c.remoteJid || c.id || '';
+            if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast') {
+                seenJids.add(jid);
+                combinedChats.push(c);
+            }
+        });
+        contactsList.forEach(ct => {
+            const jid = ct.remoteJid || ct.id || '';
+            if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast' && !seenJids.has(jid)) {
+                seenJids.add(jid);
+                combinedChats.push({
+                    remoteJid: jid,
+                    pushName: ct.pushName || ct.name || ct.verifiedName || '',
+                    name: ct.name || '',
+                    labels: ct.labels || []
+                });
+            }
+        });
+
+        const filteredChats = combinedChats.filter(c => {
+            const jid = c.remoteJid || c.id || '';
+            const phone = normalizePhone(c.phoneNumber || jid);
+            const hasSavedName = Boolean(c.name || contactNameByJid.get(jid) || contactNameByJid.get(phone));
+            if (savedOnly && !hasSavedName) {
+                return false;
+            }
+            if (cleanLabelFilter) {
+                const labels = resolveChatLabels(c).map(l => l.toLowerCase());
+                return labels.some(l => l.includes(cleanLabelFilter));
+            }
+            return true;
+        });
+
+        const directChats = filteredChats.slice(startOffset, startOffset + batchSize);
+        const nextOffset = startOffset + directChats.length;
+        const hasMore = nextOffset < filteredChats.length;
 
         let createdCount = 0;
         let chatsWithMessages = 0;
@@ -921,10 +951,56 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         }
 
         const pending = await WhatsappSuggestion.find({ userId: req.userId, status: 'pending' }).sort({ createdAt: -1 });
-        res.json({ success: true, added: createdCount, chatsChecked: directChats.length, chatsWithMessages, suggestions: pending });
+        res.json({
+            success: true,
+            added: createdCount,
+            chatsChecked: directChats.length,
+            chatsWithMessages,
+            totalChats: filteredChats.length,
+            nextOffset,
+            hasMore,
+            suggestions: pending
+        });
     } catch (e) {
         console.error('WhatsApp sync error:', e);
         res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao sincronizar conversas do WhatsApp.' });
+    }
+});
+
+// 7b. Approve all pending suggestions in batch
+app.post('/api/whatsapp/suggestions/approve-all', requireAuth, async (req, res) => {
+    try {
+        const items = Array.isArray(req.body?.items) ? req.body.items : [];
+        if (items.length === 0) {
+            await WhatsappSuggestion.updateMany(
+                { userId: req.userId, status: 'pending' },
+                { $set: { status: 'approved' } }
+            );
+            return res.json({ success: true });
+        }
+
+        for (const item of items) {
+            if (!item?.id) continue;
+            await WhatsappSuggestion.updateOne(
+                { id: item.id, userId: req.userId },
+                {
+                    $set: {
+                        name: item.name,
+                        phone: item.phone,
+                        streamingService: item.streamingService,
+                        category: item.category,
+                        planValue: Number(item.planValue) || 0,
+                        purchaseDate: item.purchaseDate || '',
+                        dueDate: item.dueDate || '',
+                        status: 'approved'
+                    }
+                }
+            );
+        }
+        res.json({ success: true, approved: items.length });
+    } catch (e) {
+        console.error('WhatsApp approve-all error:', e);
+        res.status(500).json({ error: 'Erro ao aprovar todas as sugestões.' });
     }
 });
 
