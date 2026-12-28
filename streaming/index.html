@@ -102,6 +102,9 @@
                     <button class="btn btn-secondary" id="btn-open-modal-customer">
                         <i data-lucide="user-plus"></i> Novo Cliente
                     </button>
+                    <button class="btn btn-secondary" id="btn-open-modal-import-accounts">
+                        <i data-lucide="upload"></i> Importar Contas
+                    </button>
                     <button class="btn btn-primary" id="btn-open-modal-account">
                         <i data-lucide="plus"></i> Nova Conta
                     </button>
@@ -415,9 +418,9 @@
 
                 <div class="form-row">
                     <div class="form-group flex-1">
-                        <label for="account-password">Senha *</label>
+                        <label for="account-password">Senha (Opcional)</label>
                         <div class="input-password-wrapper">
-                            <input type="password" id="account-password" required>
+                            <input type="password" id="account-password" placeholder="Opcional">
                             <button type="button" class="btn-toggle-password" tabindex="-1"><i data-lucide="eye"></i></button>
                         </div>
                     </div>
@@ -502,6 +505,52 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary btn-close-modal">Cancelar</button>
                     <button type="submit" class="btn btn-primary">Salvar Cliente</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- MODAL: BULK IMPORT ACCOUNTS BY CATEGORY -->
+    <div id="modal-import-accounts" class="modal-overlay">
+        <div class="modal-card" style="max-width: 620px;">
+            <div class="modal-header">
+                <h3>Importar Contas em Lote por Categoria</h3>
+                <button class="btn-close-modal" aria-label="Fechar modal"><i data-lucide="x"></i></button>
+            </div>
+            <form id="form-import-accounts">
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label for="import-accounts-plan">Plano Padrão *</label>
+                        <input type="text" id="import-accounts-plan" value="Mensal" placeholder="Ex: Mensal, Tela" required>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label for="import-accounts-activation">Data de Ativação *</label>
+                        <input type="date" id="import-accounts-activation" required>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label for="import-accounts-expiry">Data de Vencimento *</label>
+                        <input type="date" id="import-accounts-expiry" required>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="import-accounts-text">Cole os e-mails divididos por categoria de streaming *</label>
+                    <textarea id="import-accounts-text" rows="9" required placeholder="Exemplo:
+Netflix:
+conta1@gmail.com
+conta2@hotmail.com
+
+Prime Video:
+prime1@outlook.com
+prime2@gmail.com
+
+Max: max1@gmail.com, max2@gmail.com" style="width: 100%; padding: 0.75rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-family: inherit; font-size: 0.88rem;"></textarea>
+                    <p id="import-accounts-preview" class="form-help" style="margin-top: 6px; font-weight: 600;">0 conta(s) detectada(s).</p>
+                </div>
+
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary btn-close-modal">Cancelar</button>
+                    <button type="submit" class="btn btn-primary">Importar e Organizar</button>
                 </div>
             </form>
         </div>

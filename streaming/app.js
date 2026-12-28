@@ -92,6 +92,16 @@ document.addEventListener('DOMContentLoaded', () => {
     let waSyncRunning = false;
     let waSyncStopRequested = false;
 
+    // Bulk Import Accounts Modal DOM Elements
+    const modalImportAccounts = document.getElementById('modal-import-accounts');
+    const btnOpenModalImportAccounts = document.getElementById('btn-open-modal-import-accounts');
+    const formImportAccounts = document.getElementById('form-import-accounts');
+    const importAccountsPlan = document.getElementById('import-accounts-plan');
+    const importAccountsActivation = document.getElementById('import-accounts-activation');
+    const importAccountsExpiry = document.getElementById('import-accounts-expiry');
+    const importAccountsText = document.getElementById('import-accounts-text');
+    const importAccountsPreview = document.getElementById('import-accounts-preview');
+
     // Renewal Modal DOM Elements
     const modalSendRenewal = document.getElementById('modal-send-renewal');
     const renewalCustomerInfo = document.getElementById('renewal-customer-info');
@@ -732,18 +742,45 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         }
 
+        // Open Modal Bulk Import Accounts
+        if (btnOpenModalImportAccounts && modalImportAccounts) {
+            btnOpenModalImportAccounts.addEventListener('click', () => {
+                if (formImportAccounts) formImportAccounts.reset();
+                if (importAccountsPlan) importAccountsPlan.value = 'Mensal';
+                if (importAccountsActivation) importAccountsActivation.value = getLocalTodayDate();
+                if (importAccountsExpiry) importAccountsExpiry.value = getExpiryDefaultDate();
+                if (importAccountsPreview) importAccountsPreview.textContent = '0 conta(s) detectada(s).';
+                modalImportAccounts.classList.add('active');
+            });
+        }
+
+        if (importAccountsText) {
+            importAccountsText.addEventListener('input', () => {
+                const parsed = parseBulkAccountsText(importAccountsText.value);
+                const categories = new Set(parsed.map(p => p.platform));
+                if (importAccountsPreview) {
+                    importAccountsPreview.textContent = `${parsed.length} conta(s) detectada(s) em ${categories.size} categoria(s).`;
+                }
+            });
+        }
+
+        if (formImportAccounts) {
+            formImportAccounts.addEventListener('submit', handleBulkImportAccountsSubmit);
+        }
+
         // Close Modals
         btnCloseModals.forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.preventDefault();
                 modalAccount.classList.remove('active');
                 modalCustomer.classList.remove('active');
+                if (modalImportAccounts) modalImportAccounts.classList.remove('active');
                 if (modalSendRenewal) modalSendRenewal.classList.remove('active');
             });
         });
 
         // Close on overlay click
-        [modalAccount, modalCustomer, modalSendRenewal].filter(Boolean).forEach(modal => {
+        [modalAccount, modalCustomer, modalImportAccounts, modalSendRenewal].filter(Boolean).forEach(modal => {
             modal.addEventListener('click', (e) => {
                 if (e.target === modal) {
                     modal.classList.remove('active');
@@ -851,6 +888,97 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!custSubscriptionsList) return;
         custSubscriptionsList.innerHTML = '';
         subs.forEach(s => appendSubscriptionRow(s));
+    }
+
+    function parseBulkAccountsText(rawText) {
+        const lines = String(rawText || '').split(/\r?\n/);
+        const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+        let currentCategory = 'Outra';
+        const results = [];
+
+        for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+
+            const emails = line.match(emailRegex);
+            if (!emails || emails.length === 0) {
+                // Header / Category line (clean punctuation like ":", "-", "*")
+                const cleanedCat = line.replace(/^[-*•#\s]+|[:\s-]+$/g, '').trim();
+                if (cleanedCat) {
+                    currentCategory = cleanedCat;
+                }
+                continue;
+            }
+
+            // Check if the line starts with "Category: email..."
+            const firstEmailIdx = line.indexOf(emails[0]);
+            if (firstEmailIdx > 0) {
+                const prefix = line.slice(0, firstEmailIdx).replace(/[:|\-–—,\s]+$/g, '').trim();
+                if (prefix && !prefix.includes('@')) {
+                    currentCategory = prefix;
+                }
+            }
+
+            emails.forEach(email => {
+                // Optional password after ":" or "|" on single-email lines
+                let password = '';
+                if (emails.length === 1) {
+                    const afterEmail = line.slice(line.indexOf(email) + email.length).trim();
+                    const passMatch = afterEmail.match(/^[:|;\s]+([^\s,;]+)/);
+                    if (passMatch) password = passMatch[1].trim();
+                }
+                results.push({
+                    platform: currentCategory,
+                    email: email.trim(),
+                    password
+                });
+            });
+        }
+        return results;
+    }
+
+    async function handleBulkImportAccountsSubmit(e) {
+        e.preventDefault();
+        const parsed = parseBulkAccountsText(importAccountsText ? importAccountsText.value : '');
+        if (parsed.length === 0) {
+            alert('Nenhum e-mail válido encontrado no texto.');
+            return;
+        }
+
+        const planVal = importAccountsPlan ? importAccountsPlan.value.trim() : 'Mensal';
+        const activationVal = importAccountsActivation ? importAccountsActivation.value : getLocalTodayDate();
+        const expiryVal = importAccountsExpiry ? importAccountsExpiry.value : getExpiryDefaultDate();
+
+        let added = 0;
+        let skipped = 0;
+        const baseId = Date.now();
+
+        parsed.forEach((item, idx) => {
+            const exists = accounts.some(a =>
+                a.email.toLowerCase() === item.email.toLowerCase()
+                && a.platform.toLowerCase() === item.platform.toLowerCase()
+            );
+            if (exists) {
+                skipped++;
+                return;
+            }
+            accounts.push({
+                id: baseId + idx,
+                platform: item.platform,
+                email: item.email,
+                password: item.password || '',
+                plan: planVal,
+                activationDate: activationVal,
+                expiryDate: expiryVal,
+                status: 'active'
+            });
+            added++;
+        });
+
+        await saveAccounts();
+        if (modalImportAccounts) modalImportAccounts.classList.remove('active');
+        updateUI();
+        alert(`Importação concluída: ${added} conta(s) adicionada(s)${skipped > 0 ? `, ${skipped} duplicada(s) ignorada(s)` : ''}.`);
     }
 
     // --- Submit Handlers ---
@@ -1325,7 +1453,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td>
                     <div style="font-weight: 500;">${acc.email}</div>
                     <div style="font-size: 0.75rem; color: var(--text-muted);">
-                        Senha: <span class="pass-hidden" title="Passe o mouse para revelar">${acc.password}</span>
+                        ${acc.password ? `Senha: <span class="pass-hidden" title="Passe o mouse para revelar">${acc.password}</span>` : 'Sem senha cadastrada'}
                     </div>
                 </td>
                 <td>${acc.plan}</td>
