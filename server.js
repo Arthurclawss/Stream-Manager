@@ -837,12 +837,18 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const contactsList = Array.isArray(contactsRes) ? contactsRes : (contactsRes?.contacts || []);
         const contactNameByJid = new Map();
         const savedNameByJid = new Map();
+        const knownContactJids = new Set();
         const phoneByJid = new Map();
         contactsList.forEach(ct => {
             const cJid = ct.remoteJid || ct.id || '';
             const savedName = (ct.name || '').trim();
             const cName = savedName || ct.pushName || ct.verifiedName || '';
             const cRealPhone = normalizePhone(ct.phoneNumber || ct.remoteJidAlt || '');
+            if (cJid) {
+                knownContactJids.add(cJid);
+                const cPhone = normalizePhone(cJid);
+                if (cPhone) knownContactJids.add(cPhone);
+            }
             if (cJid && savedName) {
                 savedNameByJid.set(cJid, savedName);
                 const cPhone = normalizePhone(cJid);
@@ -855,6 +861,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
             if (cJid && cRealPhone) {
                 phoneByJid.set(cJid, cRealPhone);
+                knownContactJids.add(cRealPhone);
             }
         });
 
@@ -904,12 +911,14 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const filteredChats = combinedChats.filter(c => {
             const jid = c.remoteJid || c.id || '';
             const phone = normalizePhone(c.phoneNumber || c.remoteJidAlt || phoneByJid.get(jid) || jid);
-            const isSavedInAgenda = Boolean(
+            const isSavedContact = Boolean(
                 (c.name && !/^\d+$/.test(String(c.name).trim()))
                 || savedNameByJid.get(jid)
                 || savedNameByJid.get(phone)
+                || knownContactJids.has(jid)
+                || (phone && knownContactJids.has(phone))
             );
-            if (savedOnly && !isSavedInAgenda) {
+            if (savedOnly && !isSavedContact) {
                 return false;
             }
             if (cleanLabelFilter) {
