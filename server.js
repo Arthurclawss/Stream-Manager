@@ -514,26 +514,37 @@ async function extractSubscriptionsWithGemini(contactName, phone, messagesText) 
         messagesText
     ].join('\n');
 
-    const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                contents: [{ parts: [{ text: prompt }] }],
-                generationConfig: { responseMimeType: 'application/json' }
-            })
-        }
-    );
+    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
+    let lastErrorText = '';
+    let lastStatus = 500;
 
-    if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`Gemini API HTTP ${res.status}: ${errText}`);
+    for (const model of candidateModels) {
+        const res = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    generationConfig: { responseMimeType: 'application/json' }
+                })
+            }
+        );
+
+        if (res.ok) {
+            const payload = await res.json();
+            const rawJson = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+            return JSON.parse(rawJson);
+        }
+
+        lastStatus = res.status;
+        lastErrorText = await res.text();
+        if (![404, 429, 503].includes(res.status)) {
+            break;
+        }
     }
 
-    const payload = await res.json();
-    const rawJson = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    return JSON.parse(rawJson);
+    throw new Error(`Gemini API HTTP ${lastStatus}: ${lastErrorText}`);
 }
 
 async function refreshInstanceState(instance) {
