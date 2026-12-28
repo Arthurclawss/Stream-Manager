@@ -111,7 +111,7 @@ const WhatsappInstance = mongoose.model('WhatsappInstance', WhatsappInstanceSche
 const WhatsappSuggestionSchema = new mongoose.Schema({
     id: { type: String, required: true, unique: true },
     userId: { type: String, required: true, index: true },
-    name: { type: String, required: true },
+    name: { type: String, default: '' },
     phone: { type: String, required: true },
     streamingService: { type: String, default: '' },
     category: { type: String, default: '' },
@@ -509,6 +509,7 @@ async function extractSubscriptionsWithGemini(contactName, phone, messagesText, 
         '}',
         'Regras:',
         '- PRIORIDADE MÁXIMA DAS ETIQUETAS: Quando houver "Etiquetas do WhatsApp Business" indicando o streaming, plano ou categoria, elas têm PRIORIDADE sobre o texto da conversa para definir "streamingService" e "category". Use o texto da conversa para complementar valor, datas ou informações que não estejam na etiqueta.',
+        '- NOME DO CLIENTE: Extraia o NOME REAL da pessoa (ex: citado em "Olá João", "aqui é a Maria", comprovante Pix, ou no campo Contato acima). NUNCA preencha "name" com palavras genéricas como "Cliente", "Desconhecido", "Não informado" ou "Usuário". Se não encontrar nenhum nome real, retorne "" (vazio).',
         '- Cada conta de streaming que o cliente assina deve ser um item separado em "subscriptions", com sua própria data de compra (purchaseDate) e vencimento do contrato com o cliente (dueDate).',
         '- Se não houver nenhum indício de assinatura/compra de streaming nem nas etiquetas nem nas mensagens, retorne "subscriptions": [].',
         '- Se a data de vencimento não estiver explícita mas houver indicação do prazo (ex: mensal = +30 dias, anual = +365 dias), calcule a partir de purchaseDate (ou use hoje como purchaseDate se a compra for confirmada sem data).',
@@ -822,13 +823,18 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         }).catch(() => []);
         const contactsList = Array.isArray(contactsRes) ? contactsRes : (contactsRes?.contacts || []);
         const contactNameByJid = new Map();
+        const phoneByJid = new Map();
         contactsList.forEach(ct => {
             const cJid = ct.remoteJid || ct.id || '';
             const cName = ct.pushName || ct.name || ct.verifiedName || '';
+            const cRealPhone = normalizePhone(ct.phoneNumber || ct.remoteJidAlt || '');
             if (cJid && cName) {
                 contactNameByJid.set(cJid, cName);
                 const cPhone = normalizePhone(cJid);
                 if (cPhone) contactNameByJid.set(cPhone, cName);
+            }
+            if (cJid && cRealPhone) {
+                phoneByJid.set(cJid, cRealPhone);
             }
         });
 
@@ -888,8 +894,9 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         for (const chat of directChats) {
             const jid = chat.remoteJid || chat.id;
-            const phone = normalizePhone(chat.phoneNumber || jid);
-            const contactName = chat.pushName || chat.name || contactNameByJid.get(jid) || contactNameByJid.get(phone) || phone;
+            const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
+            const rawContactName = chat.pushName || chat.name || contactNameByJid.get(jid) || contactNameByJid.get(phone) || '';
+            const contactName = /^\d+$/.test(rawContactName.trim()) ? '' : rawContactName.trim();
             const chatLabels = resolveChatLabels(chat);
 
             const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
@@ -898,9 +905,16 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }).catch(() => []);
 
             const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
+            let msgRealPhone = '';
             const messagesText = rawMsgs
                 .map(m => {
-                    const who = m?.key?.fromMe ? 'Vendedor' : 'Cliente';
+                    if (!msgRealPhone) {
+                        const alt = m?.key?.remoteJidAlt || m?.key?.senderPn || '';
+                        if (alt && !alt.endsWith('@lid')) {
+                            msgRealPhone = normalizePhone(alt);
+                        }
+                    }
+                    const who = m?.key?.fromMe ? 'Atendente' : 'Contato';
                     const msg = m?.message || {};
                     const text = msg.conversation
                         || msg.extendedTextMessage?.text
@@ -914,20 +928,28 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 .reverse()
                 .join('\n');
 
+            const finalPhone = msgRealPhone || phone;
+
             if (!messagesText && chatLabels.length === 0) continue;
             chatsWithMessages++;
 
-            const extracted = await extractSubscriptionsWithGemini(contactName, phone, messagesText, chatLabels);
+            const extracted = await extractSubscriptionsWithGemini(contactName, finalPhone, messagesText, chatLabels);
             const subs = Array.isArray(extracted?.subscriptions) ? extracted.subscriptions : [];
+            const rawExtractedName = String(extracted?.name || contactName || '').trim();
+            const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato'];
+            const cleanExtractedName = (invalidNames.includes(rawExtractedName.toLowerCase()) || /^\d+$/.test(rawExtractedName))
+                ? ''
+                : rawExtractedName;
 
             for (const sub of subs) {
                 const streamingService = String(sub.streamingService || '').trim();
                 if (!streamingService) continue;
 
                 const purchaseDate = String(sub.purchaseDate || '');
+                const resolvedPhone = normalizePhone(extracted.phone || finalPhone);
                 const exists = await WhatsappSuggestion.findOne({
                     userId: req.userId,
-                    phone: normalizePhone(extracted.phone || phone),
+                    phone: resolvedPhone,
                     streamingService,
                     purchaseDate
                 });
@@ -936,8 +958,8 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 await WhatsappSuggestion.create({
                     id: crypto.randomUUID(),
                     userId: req.userId,
-                    name: String(extracted.name || contactName).trim(),
-                    phone: normalizePhone(extracted.phone || phone),
+                    name: cleanExtractedName,
+                    phone: resolvedPhone,
                     streamingService,
                     category: String(sub.category || '').trim(),
                     planValue: Number(sub.planValue) || 0,

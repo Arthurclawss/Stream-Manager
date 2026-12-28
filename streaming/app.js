@@ -1774,24 +1774,26 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         waSuggestionsEmpty.classList.add('hidden');
 
-        const inputStyle = 'background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 6px; padding: 0.35rem 0.5rem; font-size: 0.85rem;';
+        const inputStyle = 'background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 8px; padding: 0.45rem 0.6rem; font-size: 0.85rem; width: 100%; box-sizing: border-box; color-scheme: dark light;';
         list.forEach(item => {
             const tr = document.createElement('tr');
             tr.dataset.suggestionId = item.id;
+            const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado'];
+            const safeName = invalidNames.includes(String(item.name || '').trim().toLowerCase()) ? '' : (item.name || '');
             tr.innerHTML = `
-                <td><input type="text" class="wa-edit-name" value="${(item.name || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 130px;"></td>
-                <td><input type="text" class="wa-edit-phone" value="${(item.phone || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 115px;"></td>
-                <td><input type="text" class="wa-edit-service" value="${(item.streamingService || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 105px;"></td>
-                <td><input type="text" class="wa-edit-category" value="${(item.category || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 110px;"></td>
-                <td><input type="number" step="0.01" class="wa-edit-value" value="${Number(item.planValue || 0)}" style="${inputStyle} width: 85px;"></td>
-                <td><input type="date" class="wa-edit-purchase" value="${item.purchaseDate || ''}" style="${inputStyle}"></td>
-                <td><input type="date" class="wa-edit-due" value="${item.dueDate || ''}" style="${inputStyle}"></td>
-                <td>
+                <td style="min-width: 155px;"><input type="text" class="wa-edit-name" placeholder="Nome do cliente" value="${safeName.replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
+                <td style="min-width: 145px;"><input type="text" class="wa-edit-phone" placeholder="Telefone" value="${(item.phone || '').replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
+                <td style="min-width: 125px;"><input type="text" class="wa-edit-service" placeholder="Streaming" value="${(item.streamingService || '').replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
+                <td style="min-width: 145px;"><input type="text" class="wa-edit-category" placeholder="Categoria" value="${(item.category || '').replace(/"/g, '&quot;')}" style="${inputStyle}"></td>
+                <td style="min-width: 105px;"><input type="number" step="0.01" class="wa-edit-value" value="${Number(item.planValue || 0)}" style="${inputStyle}"></td>
+                <td style="min-width: 140px;"><input type="date" class="wa-edit-purchase" value="${item.purchaseDate || ''}" style="${inputStyle}"></td>
+                <td style="min-width: 140px;"><input type="date" class="wa-edit-due" value="${item.dueDate || ''}" style="${inputStyle}"></td>
+                <td style="white-space: nowrap;">
                     <div class="table-actions" style="display: flex; gap: 6px;">
-                        <button type="button" class="btn btn-primary btn-wa-approve" title="Aprovar e adicionar aos clientes" style="padding: 0.35rem 0.65rem; font-size: 0.78rem; background: #22c55e; border-color: #22c55e; color: #fff;">
+                        <button type="button" class="btn btn-primary btn-wa-approve" title="Aprovar e adicionar aos clientes" style="padding: 0.42rem 0.75rem; font-size: 0.78rem; background: #22c55e; border-color: #22c55e; color: #fff; border-radius: 7px;">
                             Aprovar
                         </button>
-                        <button type="button" class="btn btn-secondary btn-wa-reject" title="Descartar sugestão" style="padding: 0.35rem 0.65rem; font-size: 0.78rem; color: #ef4444;">
+                        <button type="button" class="btn btn-secondary btn-wa-reject" title="Descartar sugestão" style="padding: 0.42rem 0.75rem; font-size: 0.78rem; color: #ef4444; border-radius: 7px;">
                             Descartar
                         </button>
                     </div>
