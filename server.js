@@ -899,71 +899,95 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         const todayIso = new Date().toISOString().slice(0, 10);
         const defaultDueIso = addDaysIso(todayIso, 30);
-        const scanLimit = 100;
+        const scanLimit = 40;
         const directChats = filteredChats.slice(startOffset, startOffset + scanLimit);
         const nextOffset = startOffset + directChats.length;
         const hasMore = nextOffset < filteredChats.length;
 
+        // Also index existing Customers in MongoDB by phone suffix so known names are reused
+        const custDoc = await Customers.findOne({ userId: req.userId });
+        const existingCustomerNameByPhone = new Map();
+        if (custDoc && Array.isArray(custDoc.data)) {
+            custDoc.data.forEach(c => {
+                const p = normalizePhone(c.phone);
+                if (p.length >= 8 && c.name) {
+                    existingCustomerNameByPhone.set(p.slice(-8), String(c.name).trim());
+                }
+            });
+        }
+
+        const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato', 'você', 'voce', 'you'];
+        const isValidName = (val) => {
+            const s = String(val || '').trim();
+            return Boolean(s && !/^\d+$/.test(s) && !invalidNames.includes(s.toLowerCase()));
+        };
+
         let createdCount = 0;
         let chatsWithLabels = 0;
 
-        for (const chat of directChats) {
-            const jid = chat.remoteJid || chat.id;
-            const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
-            const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato', 'você', 'voce', 'you'];
-            const isValidName = (val) => {
-                const s = String(val || '').trim();
-                return Boolean(s && !/^\d+$/.test(s) && !invalidNames.includes(s.toLowerCase()));
-            };
+        // Resolve @lid phones and message pushNames in parallel chunks of 8
+        const preparedChats = [];
+        for (let i = 0; i < directChats.length; i += 8) {
+            const chunk = directChats.slice(i, i + 8);
+            const resolvedChunk = await Promise.all(chunk.map(async (chat) => {
+                const jid = chat.remoteJid || chat.id;
+                const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
+                const lastMsgPush = !chat.lastMessage?.key?.fromMe ? chat.lastMessage?.pushName : '';
+                const rawCandidates = [
+                    savedNameByJid.get(jid),
+                    savedNameByJid.get(phone),
+                    chat.name,
+                    chat.pushName,
+                    lastMsgPush,
+                    contactNameByJid.get(jid),
+                    contactNameByJid.get(phone)
+                ];
+                let resolvedPhone = phone;
+                let resolvedName = String(rawCandidates.find(isValidName) || '').trim();
+                const chatLabels = resolveChatLabels(chat);
 
-            const lastMsgPush = !chat.lastMessage?.key?.fromMe ? chat.lastMessage?.pushName : '';
-            const rawCandidates = [
-                savedNameByJid.get(jid),
-                savedNameByJid.get(phone),
-                chat.name,
-                chat.pushName,
-                lastMsgPush,
-                contactNameByJid.get(jid),
-                contactNameByJid.get(phone)
-            ];
-            let resolvedPhone = phone;
-            let resolvedName = rawCandidates.find(isValidName) || '';
-            resolvedName = String(resolvedName).trim();
+                if (!isValidName(resolvedName) || String(jid).endsWith('@lid')) {
+                    const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
+                        method: 'POST',
+                        body: { where: { key: { remoteJid: jid } }, limit: 6 }
+                    }).catch(() => []);
+                    const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
+                    for (const m of rawMsgs) {
+                        const alt = m?.key?.remoteJidAlt || m?.key?.senderPn || '';
+                        if (alt && !alt.endsWith('@lid')) {
+                            resolvedPhone = normalizePhone(alt);
+                        }
+                        if (!isValidName(resolvedName) && !m?.key?.fromMe && isValidName(m?.pushName)) {
+                            resolvedName = String(m.pushName).trim();
+                        }
+                        if (isValidName(resolvedName) && !String(jid).endsWith('@lid')) break;
+                    }
+                }
 
-            const chatLabels = resolveChatLabels(chat);
+                if (!isValidName(resolvedName) && resolvedPhone) {
+                    const byResolvedPhone = [
+                        savedNameByJid.get(resolvedPhone),
+                        contactNameByJid.get(resolvedPhone),
+                        resolvedPhone.length >= 8 ? existingCustomerNameByPhone.get(resolvedPhone.slice(-8)) : ''
+                    ].find(isValidName);
+                    if (byResolvedPhone) {
+                        resolvedName = String(byResolvedPhone).trim();
+                    }
+                }
+
+                return {
+                    cleanName: isValidName(resolvedName) ? resolvedName : '',
+                    resolvedPhone,
+                    chatLabels
+                };
+            }));
+            preparedChats.push(...resolvedChunk);
+        }
+
+        for (const item of preparedChats) {
+            const { cleanName, resolvedPhone, chatLabels } = item;
             if (chatLabels.length > 0) chatsWithLabels++;
 
-            // Only fetch recent messages if we need to resolve a @lid phone or missing name (limit to 25 per batch for speed)
-            if ((!resolvedName || String(jid).endsWith('@lid')) && createdCount < 25) {
-                const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
-                    method: 'POST',
-                    body: { where: { key: { remoteJid: jid } }, limit: 5 }
-                }).catch(() => []);
-                const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
-                for (const m of rawMsgs) {
-                    const alt = m?.key?.remoteJidAlt || m?.key?.senderPn || '';
-                    if (alt && !alt.endsWith('@lid')) {
-                        resolvedPhone = normalizePhone(alt);
-                    }
-                    if (!resolvedName && !m?.key?.fromMe && isValidName(m?.pushName)) {
-                        resolvedName = String(m.pushName).trim();
-                    }
-                    if (resolvedName && !String(jid).endsWith('@lid')) break;
-                }
-            }
-
-            // Re-check saved agenda names using the resolved real phone number (crucial for @lid chats)
-            if (!isValidName(resolvedName) && resolvedPhone) {
-                const byResolvedPhone = [
-                    savedNameByJid.get(resolvedPhone),
-                    contactNameByJid.get(resolvedPhone)
-                ].find(isValidName);
-                if (byResolvedPhone) {
-                    resolvedName = String(byResolvedPhone).trim();
-                }
-            }
-
-            const cleanName = isValidName(resolvedName) ? resolvedName : '';
             const subs = chatLabels.length > 0
                 ? extractSubscriptionsFromLabels(chatLabels, todayIso, defaultDueIso)
                 : [{
