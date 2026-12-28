@@ -1477,14 +1477,14 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>
                 `);
 
-                if (cust.phone && (serviceLabel || acc)) {
-                    renewButtons.push({ sub, label: serviceLabel || acc.platform });
+                if (cust.phone) {
+                    renewButtons.push({ sub, label: serviceLabel || (acc ? acc.platform : 'Assinatura') });
                 }
             });
 
-            const waButtonHTML = renewButtons.length > 0
-                ? `<button type="button" class="btn-table-action btn-table-action-whatsapp btn-open-renewal" title="Enviar mensagem pronta de renovação">
-                        <i data-lucide="message-circle"></i>
+            const waButtonHTML = cust.phone
+                ? `<button type="button" class="btn-table-action btn-table-action-whatsapp btn-open-renewal" title="Enviar mensagem pronta de renovação" style="width: auto; padding: 0 8px; gap: 4px; font-size: 0.75rem; font-weight: 600;">
+                        <i data-lucide="message-circle"></i> Renovar
                    </button>`
                 : '';
 
@@ -1513,8 +1513,8 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
 
             const btnRenewal = tr.querySelector('.btn-open-renewal');
-            if (btnRenewal && renewButtons.length > 0) {
-                btnRenewal.addEventListener('click', () => openRenewalModal(cust, renewButtons[0].sub));
+            if (btnRenewal) {
+                btnRenewal.addEventListener('click', () => openRenewalModal(cust, subs[0] || {}));
             }
 
             // Actions setup
