@@ -215,6 +215,9 @@ body {
 .sidebar-footer {
     padding-top: 1.25rem;
     border-top: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
 }
 
 /* Sidebar Theme Toggle Button */
@@ -505,14 +508,16 @@ body {
 
 /* Inputs and Forms */
 input[type="text"],
+input[type="number"],
 input[type="email"],
 input[type="password"],
 input[type="date"],
+textarea,
 select {
     font-family: var(--font-body);
     font-size: 0.9rem;
-    padding: 0.65rem 0.85rem;
-    border-radius: var(--border-radius-md);
+    padding: 0.7rem 0.95rem;
+    border-radius: 12px;
     border: 1px solid var(--border-color);
     background-color: var(--bg-primary);
     color: var(--text-primary);
@@ -521,7 +526,12 @@ select {
     width: 100%;
 }
 
+[data-theme="dark"] input[type="date"] {
+    color-scheme: dark;
+}
+
 input:focus,
+textarea:focus,
 select:focus {
     border-color: var(--accent-primary);
     box-shadow: 0 0 0 3px var(--focus-ring);
