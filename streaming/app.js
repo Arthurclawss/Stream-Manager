@@ -82,6 +82,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const waLabelFilter = document.getElementById('wa-label-filter');
     const btnWaResetOffset = document.getElementById('btn-wa-reset-offset');
     const btnWaApproveAll = document.getElementById('btn-wa-approve-all');
+    const btnWaRejectAll = document.getElementById('btn-wa-reject-all');
     const waSuggestionsTableList = document.getElementById('wa-suggestions-table-list');
     const waSuggestionsEmpty = document.getElementById('wa-suggestions-empty');
     const waSuggestionsCount = document.getElementById('wa-suggestions-count');
@@ -1549,6 +1550,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnWaApproveAll) {
             btnWaApproveAll.addEventListener('click', approveAllSuggestions);
         }
+        if (btnWaRejectAll) {
+            btnWaRejectAll.addEventListener('click', rejectAllSuggestions);
+        }
         if (btnWaResetOffset) {
             btnWaResetOffset.addEventListener('click', () => {
                 waSyncOffset = 0;
@@ -1809,7 +1813,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Group suggestions by customer (phone or name) so a customer with multiple plans appears once
         const groups = [];
         const groupMap = new Map();
-        const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado'];
+        const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'você', 'voce', 'you'];
 
         list.forEach(item => {
             const cleanPhone = String(item.phone || '').replace(/\D/g, '');
@@ -1834,6 +1838,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnWaApproveAll) {
             if (list.length > 0) btnWaApproveAll.classList.remove('hidden');
             else btnWaApproveAll.classList.add('hidden');
+        }
+        if (btnWaRejectAll) {
+            if (list.length > 0) btnWaRejectAll.classList.remove('hidden');
+            else btnWaRejectAll.classList.add('hidden');
         }
 
         if (!groups.length) {
@@ -2053,6 +2061,28 @@ document.addEventListener('DOMContentLoaded', () => {
             if (btnWaApproveAll) {
                 btnWaApproveAll.disabled = false;
                 btnWaApproveAll.textContent = 'Aprovar Tudo';
+            }
+        }
+    }
+
+    async function rejectAllSuggestions() {
+        if (!confirm('Descartar todas as sugestões pendentes?')) return;
+        try {
+            if (btnWaRejectAll) {
+                btnWaRejectAll.disabled = true;
+                btnWaRejectAll.textContent = 'Descartando...';
+            }
+            await fetch('/api/whatsapp/suggestions', {
+                method: 'DELETE',
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            await loadWhatsappSuggestions();
+        } catch (e) {
+            alert('Erro ao descartar sugestões.');
+        } finally {
+            if (btnWaRejectAll) {
+                btnWaRejectAll.disabled = false;
+                btnWaRejectAll.textContent = 'Descartar Tudo';
             }
         }
     }

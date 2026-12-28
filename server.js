@@ -910,20 +910,28 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         for (const chat of directChats) {
             const jid = chat.remoteJid || chat.id;
             const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
-            const rawContactName = savedNameByJid.get(jid)
-                || savedNameByJid.get(phone)
-                || chat.name
-                || chat.pushName
-                || chat.lastMessage?.pushName
-                || contactNameByJid.get(jid)
-                || contactNameByJid.get(phone)
-                || '';
-            const contactName = /^\d+$/.test(rawContactName.trim()) ? '' : rawContactName.trim();
+            const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato', 'você', 'voce', 'you'];
+            const isValidName = (val) => {
+                const s = String(val || '').trim();
+                return Boolean(s && !/^\d+$/.test(s) && !invalidNames.includes(s.toLowerCase()));
+            };
+
+            const lastMsgPush = !chat.lastMessage?.key?.fromMe ? chat.lastMessage?.pushName : '';
+            const rawCandidates = [
+                savedNameByJid.get(jid),
+                savedNameByJid.get(phone),
+                chat.name,
+                chat.pushName,
+                lastMsgPush,
+                contactNameByJid.get(jid),
+                contactNameByJid.get(phone)
+            ];
+            let resolvedPhone = phone;
+            let resolvedName = rawCandidates.find(isValidName) || '';
+            resolvedName = String(resolvedName).trim();
+
             const chatLabels = resolveChatLabels(chat);
             if (chatLabels.length > 0) chatsWithLabels++;
-
-            let resolvedPhone = phone;
-            let resolvedName = contactName;
 
             // Only fetch recent messages if we need to resolve a @lid phone or missing name (limit to 25 per batch for speed)
             if ((!resolvedName || String(jid).endsWith('@lid')) && createdCount < 25) {
@@ -937,15 +945,25 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                     if (alt && !alt.endsWith('@lid')) {
                         resolvedPhone = normalizePhone(alt);
                     }
-                    if (!resolvedName && !m?.key?.fromMe && m?.pushName && !/^\d+$/.test(String(m.pushName).trim())) {
+                    if (!resolvedName && !m?.key?.fromMe && isValidName(m?.pushName)) {
                         resolvedName = String(m.pushName).trim();
                     }
                     if (resolvedName && !String(jid).endsWith('@lid')) break;
                 }
             }
 
-            const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato'];
-            const cleanName = invalidNames.includes(resolvedName.toLowerCase()) ? '' : resolvedName;
+            // Re-check saved agenda names using the resolved real phone number (crucial for @lid chats)
+            if (!isValidName(resolvedName) && resolvedPhone) {
+                const byResolvedPhone = [
+                    savedNameByJid.get(resolvedPhone),
+                    contactNameByJid.get(resolvedPhone)
+                ].find(isValidName);
+                if (byResolvedPhone) {
+                    resolvedName = String(byResolvedPhone).trim();
+                }
+            }
+
+            const cleanName = isValidName(resolvedName) ? resolvedName : '';
             const subs = chatLabels.length > 0
                 ? extractSubscriptionsFromLabels(chatLabels, todayIso, defaultDueIso)
                 : [{
@@ -1034,6 +1052,17 @@ app.post('/api/whatsapp/suggestions/approve-all', requireAuth, async (req, res) 
     } catch (e) {
         console.error('WhatsApp approve-all error:', e);
         res.status(500).json({ error: 'Erro ao aprovar todas as sugestões.' });
+    }
+});
+
+// 7c. Discard all pending suggestions for current user
+app.delete('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
+    try {
+        const result = await WhatsappSuggestion.deleteMany({ userId: req.userId, status: 'pending' });
+        res.json({ success: true, deleted: result.deletedCount || 0 });
+    } catch (e) {
+        console.error('WhatsApp reject-all error:', e);
+        res.status(500).json({ error: 'Erro ao descartar sugestões.' });
     }
 });
 
