@@ -1747,23 +1747,24 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         waSuggestionsEmpty.classList.add('hidden');
 
+        const inputStyle = 'background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 6px; padding: 0.35rem 0.5rem; font-size: 0.85rem;';
         list.forEach(item => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td><input type="text" class="wa-edit-name" value="${(item.name || '').replace(/"/g, '&quot;')}" style="width: 130px;"></td>
-                <td><input type="text" class="wa-edit-phone" value="${(item.phone || '').replace(/"/g, '&quot;')}" style="width: 115px;"></td>
-                <td><input type="text" class="wa-edit-service" value="${(item.streamingService || '').replace(/"/g, '&quot;')}" style="width: 100px;"></td>
-                <td><input type="text" class="wa-edit-category" value="${(item.category || '').replace(/"/g, '&quot;')}" style="width: 110px;"></td>
-                <td><input type="number" step="0.01" class="wa-edit-value" value="${Number(item.planValue || 0)}" style="width: 80px;"></td>
-                <td><input type="date" class="wa-edit-purchase" value="${item.purchaseDate || ''}"></td>
-                <td><input type="date" class="wa-edit-due" value="${item.dueDate || ''}"></td>
+                <td><input type="text" class="wa-edit-name" value="${(item.name || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 130px;"></td>
+                <td><input type="text" class="wa-edit-phone" value="${(item.phone || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 115px;"></td>
+                <td><input type="text" class="wa-edit-service" value="${(item.streamingService || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 105px;"></td>
+                <td><input type="text" class="wa-edit-category" value="${(item.category || '').replace(/"/g, '&quot;')}" style="${inputStyle} width: 110px;"></td>
+                <td><input type="number" step="0.01" class="wa-edit-value" value="${Number(item.planValue || 0)}" style="${inputStyle} width: 85px;"></td>
+                <td><input type="date" class="wa-edit-purchase" value="${item.purchaseDate || ''}" style="${inputStyle}"></td>
+                <td><input type="date" class="wa-edit-due" value="${item.dueDate || ''}" style="${inputStyle}"></td>
                 <td>
-                    <div class="table-actions">
-                        <button type="button" class="btn-table-action btn-wa-approve" title="Aprovar e adicionar aos clientes" style="color: #22c55e;">
-                            <i data-lucide="check"></i>
+                    <div class="table-actions" style="display: flex; gap: 6px;">
+                        <button type="button" class="btn btn-primary btn-wa-approve" title="Aprovar e adicionar aos clientes" style="padding: 0.35rem 0.65rem; font-size: 0.78rem; background: #22c55e; border-color: #22c55e; color: #fff;">
+                            Aprovar
                         </button>
-                        <button type="button" class="btn-table-action btn-wa-reject" title="Descartar" style="color: #ef4444;">
-                            <i data-lucide="x"></i>
+                        <button type="button" class="btn btn-secondary btn-wa-reject" title="Descartar sugestão" style="padding: 0.35rem 0.65rem; font-size: 0.78rem; color: #ef4444;">
+                            Descartar
                         </button>
                     </div>
                 </td>

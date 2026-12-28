@@ -800,6 +800,22 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             body: {}
         });
         const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
+        const contactsRes = await evolutionRequest(`/chat/findContacts/${instance.instanceName}`, {
+            method: 'POST',
+            body: {}
+        }).catch(() => []);
+        const contactsList = Array.isArray(contactsRes) ? contactsRes : (contactsRes?.contacts || []);
+        const contactNameByJid = new Map();
+        contactsList.forEach(ct => {
+            const cJid = ct.remoteJid || ct.id || '';
+            const cName = ct.pushName || ct.name || ct.verifiedName || '';
+            if (cJid && cName) {
+                contactNameByJid.set(cJid, cName);
+                const cPhone = normalizePhone(cJid);
+                if (cPhone) contactNameByJid.set(cPhone, cName);
+            }
+        });
+
         const directChats = chats
             .filter(c => {
                 const jid = c.remoteJid || c.id || '';
@@ -813,7 +829,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         for (const chat of directChats) {
             const jid = chat.remoteJid || chat.id;
             const phone = normalizePhone(chat.phoneNumber || jid);
-            const contactName = chat.pushName || chat.name || phone;
+            const contactName = chat.pushName || chat.name || contactNameByJid.get(jid) || contactNameByJid.get(phone) || phone;
 
             const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
                 method: 'POST',
