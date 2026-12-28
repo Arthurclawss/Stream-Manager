@@ -259,14 +259,17 @@
             <!-- TAB 3: CUSTOMERS -->
             <div id="tab-customers" class="tab-panel">
                 <section class="card filter-section">
-                    <div class="filter-grid">
-                        <div class="filter-group search-bar flex-grow-1">
+                    <div class="filter-grid" style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center;">
+                        <div class="filter-group search-bar flex-grow-1" style="flex: 1; min-width: 240px;">
                             <label for="search-customers" class="sr-only">Pesquisar clientes</label>
                             <div class="input-icon-group">
                                 <i data-lucide="search" class="input-icon"></i>
                                 <input type="text" id="search-customers" placeholder="Pesquisar por nome de cliente ou telefone...">
                             </div>
                         </div>
+                        <button type="button" id="btn-match-accounts-whatsapp" class="btn btn-secondary" title="Procurar e-mails das suas contas dentro das conversas do WhatsApp e vincular automaticamente">
+                            <i data-lucide="link"></i> Vincular Contas pelo WhatsApp
+                        </button>
                     </div>
                 </section>
 

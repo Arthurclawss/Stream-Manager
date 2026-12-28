@@ -1239,6 +1239,160 @@ app.delete('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
     }
 });
 
+// 7d. Match existing customers to registered accounts by scanning WhatsApp chat messages for account emails
+app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
+    try {
+        const { instanceId } = req.body || {};
+        const instance = instanceId
+            ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId })
+            : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'main' })
+                || await WhatsappInstance.findOne({ userId: req.userId, status: 'connected' }));
+
+        if (!instance || instance.status !== 'connected') {
+            return res.status(400).json({ error: 'Conecte seu WhatsApp primeiro para buscar as contas nas conversas.' });
+        }
+
+        const [accDoc, custDoc, chatsRes] = await Promise.all([
+            Accounts.findOne({ userId: req.userId }),
+            Customers.findOne({ userId: req.userId }),
+            evolutionRequest(`/chat/findChats/${instance.instanceName}`, { method: 'POST', body: {} }).catch(() => [])
+        ]);
+
+        const accountsList = Array.isArray(accDoc?.data) ? accDoc.data : [];
+        const customersList = Array.isArray(custDoc?.data) ? custDoc.data : [];
+
+        if (accountsList.length === 0) {
+            return res.status(400).json({ error: 'Cadastre ou importe suas contas em "Contas e Telas" primeiro.' });
+        }
+        if (customersList.length === 0) {
+            return res.json({ success: true, matchedCount: 0, customersChecked: 0, customers: [] });
+        }
+
+        const accountByEmail = new Map();
+        accountsList.forEach(acc => {
+            const em = String(acc.email || '').trim().toLowerCase();
+            if (em) accountByEmail.set(em, acc);
+        });
+
+        const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
+        const jidByPhoneSuffix = new Map();
+        chats.forEach(c => {
+            const jid = c.remoteJid || c.id || '';
+            const p = normalizePhone(c.phoneNumber || c.remoteJidAlt || jid);
+            if (p.length >= 8 && (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid'))) {
+                jidByPhoneSuffix.set(p.slice(-8), jid);
+            }
+        });
+
+        const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+        const targetCustomers = customersList.filter(c => normalizePhone(c.phone).length >= 8);
+        let matchedCount = 0;
+
+        for (let i = 0; i < targetCustomers.length; i += 5) {
+            const chunk = targetCustomers.slice(i, i + 5);
+            await Promise.all(chunk.map(async (cust) => {
+                const rawPhone = normalizePhone(cust.phone);
+                const fullPhone = rawPhone.length <= 11 ? `55${rawPhone}` : rawPhone;
+                const jid = jidByPhoneSuffix.get(rawPhone.slice(-8)) || `${fullPhone}@s.whatsapp.net`;
+
+                const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
+                    method: 'POST',
+                    body: { where: { key: { remoteJid: jid } }, limit: 40 }
+                }).catch(() => []);
+
+                const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
+                const foundAccounts = [];
+                const seenAccIds = new Set();
+
+                rawMsgs.forEach(m => {
+                    const msg = m?.message || {};
+                    const text = msg.conversation
+                        || msg.extendedTextMessage?.text
+                        || msg.imageMessage?.caption
+                        || msg.documentMessage?.caption
+                        || '';
+                    const emails = text.match(emailRegex) || [];
+                    emails.forEach(em => {
+                        const acc = accountByEmail.get(em.toLowerCase());
+                        if (acc && !seenAccIds.has(String(acc.id))) {
+                            seenAccIds.add(String(acc.id));
+                            foundAccounts.push(acc);
+                        }
+                    });
+                });
+
+                if (foundAccounts.length === 0) return;
+
+                if (!Array.isArray(cust.subscriptions) || cust.subscriptions.length === 0) {
+                    cust.subscriptions = [{
+                        id: `${cust.id}_default`,
+                        accountId: cust.accountId || '',
+                        streamingService: cust.streamingService || '',
+                        category: cust.category || '',
+                        planValue: cust.planValue || 0,
+                        purchaseDate: cust.purchaseDate || cust.startDate || '',
+                        dueDate: cust.dueDate || ''
+                    }];
+                }
+
+                foundAccounts.forEach(acc => {
+                    const alreadyLinked = cust.subscriptions.some(s => String(s.accountId) === String(acc.id));
+                    if (alreadyLinked) return;
+
+                    const accPlat = String(acc.platform || '').toLowerCase();
+                    // Prefer an unlinked subscription matching the same platform, or any empty-account subscription
+                    const matchingUnlinked = cust.subscriptions.find(s =>
+                        !s.accountId && s.streamingService && (
+                            s.streamingService.toLowerCase().includes(accPlat)
+                            || accPlat.includes(s.streamingService.toLowerCase())
+                        )
+                    ) || cust.subscriptions.find(s => !s.accountId);
+
+                    if (matchingUnlinked) {
+                        matchingUnlinked.accountId = acc.id;
+                        if (!matchingUnlinked.streamingService) matchingUnlinked.streamingService = acc.platform;
+                    } else {
+                        cust.subscriptions.push({
+                            id: `sub_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+                            accountId: acc.id,
+                            streamingService: acc.platform,
+                            category: acc.plan || 'Mensal (30d)',
+                            planValue: 0,
+                            purchaseDate: new Date().toISOString().slice(0, 10),
+                            dueDate: acc.expiryDate || ''
+                        });
+                    }
+                    matchedCount++;
+                });
+
+                const firstSub = cust.subscriptions[0];
+                if (firstSub && firstSub.accountId) {
+                    cust.accountId = firstSub.accountId;
+                    if (!cust.streamingService) cust.streamingService = firstSub.streamingService;
+                }
+            }));
+        }
+
+        if (matchedCount > 0) {
+            await Customers.findOneAndUpdate(
+                { userId: req.userId },
+                { data: customersList },
+                { upsert: true }
+            );
+        }
+
+        res.json({
+            success: true,
+            matchedCount,
+            customersChecked: targetCustomers.length,
+            customers: customersList
+        });
+    } catch (e) {
+        console.error('WhatsApp match-accounts error:', e);
+        res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao vincular contas pelas conversas.' });
+    }
+});
+
 // 8. Send a single renewal message manually via button click (with per-instance daily limit)
 app.post('/api/whatsapp/send-renewal', requireAuth, async (req, res) => {
     const { phone, message, instanceId } = req.body || {};

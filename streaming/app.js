@@ -128,6 +128,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const accountsEmptyState = document.getElementById('accounts-empty-state');
 
     const searchCustomers = document.getElementById('search-customers');
+    const btnMatchAccountsWhatsapp = document.getElementById('btn-match-accounts-whatsapp');
     const customersTableList = document.getElementById('customers-table-list');
     const customersEmptyState = document.getElementById('customers-empty-state');
 
@@ -1834,6 +1835,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnWaRejectAll) {
             btnWaRejectAll.addEventListener('click', rejectAllSuggestions);
         }
+        if (btnMatchAccountsWhatsapp) {
+            btnMatchAccountsWhatsapp.addEventListener('click', matchAccountsFromWhatsapp);
+        }
         if (btnWaResetOffset) {
             btnWaResetOffset.addEventListener('click', () => {
                 waSyncOffset = 0;
@@ -2346,6 +2350,43 @@ document.addEventListener('DOMContentLoaded', () => {
                 btnWaApproveAll.disabled = false;
                 btnWaApproveAll.textContent = 'Aprovar Tudo';
             }
+        }
+    }
+
+    async function matchAccountsFromWhatsapp() {
+        if (!btnMatchAccountsWhatsapp) return;
+        try {
+            btnMatchAccountsWhatsapp.disabled = true;
+            btnMatchAccountsWhatsapp.textContent = 'Buscando e-mails...';
+
+            const res = await fetch('/api/whatsapp/match-accounts', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({})
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                alert(data.error || 'Erro ao vincular contas pelas conversas.');
+                return;
+            }
+
+            if (Array.isArray(data.customers)) {
+                customers = data.customers;
+                localStorage.setItem('streaming_customers', JSON.stringify(customers));
+                updateUI();
+                renderNotificationsUI();
+            }
+
+            alert(`Vinculação concluída: ${data.customersChecked || 0} cliente(s) verificado(s), ${data.matchedCount || 0} conta(s) vinculada(s) automaticamente.`);
+        } catch (e) {
+            alert('Erro ao vincular contas pelo WhatsApp.');
+        } finally {
+            btnMatchAccountsWhatsapp.disabled = false;
+            btnMatchAccountsWhatsapp.innerHTML = '<i data-lucide="link"></i> Vincular Contas pelo WhatsApp';
+            if (window.lucide) lucide.createIcons();
         }
     }
 
