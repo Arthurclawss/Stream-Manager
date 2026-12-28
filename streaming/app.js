@@ -80,6 +80,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const waInstancesList = document.getElementById('wa-instances-list');
     const waSavedOnly = document.getElementById('wa-saved-only');
     const waLabelFilter = document.getElementById('wa-label-filter');
+    const btnWaResetOffset = document.getElementById('btn-wa-reset-offset');
     const btnWaApproveAll = document.getElementById('btn-wa-approve-all');
     const waSuggestionsTableList = document.getElementById('wa-suggestions-table-list');
     const waSuggestionsEmpty = document.getElementById('wa-suggestions-empty');
@@ -1546,6 +1547,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnWaApproveAll) {
             btnWaApproveAll.addEventListener('click', approveAllSuggestions);
         }
+        if (btnWaResetOffset) {
+            btnWaResetOffset.addEventListener('click', () => {
+                waSyncOffset = 0;
+                btnWaResetOffset.classList.add('hidden');
+                alert('Busca reiniciada! O próximo clique em "Extrair Clientes" começará das conversas mais recentes.');
+            });
+        }
     }
 
     function renderWhatsappInstances(data) {
@@ -1726,11 +1734,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             waSyncOffset = data.hasMore ? (data.nextOffset || 0) : 0;
+            if (btnWaResetOffset) {
+                if (waSyncOffset > 0) btnWaResetOffset.classList.remove('hidden');
+                else btnWaResetOffset.classList.add('hidden');
+            }
             renderWhatsappSuggestions(data.suggestions || []);
             const moreMsg = data.hasMore
                 ? ` (${data.nextOffset}/${data.totalChats} verificadas — clique novamente para analisar as próximas)`
                 : ` (${data.totalChats || data.chatsChecked || 0} no total)`;
-            alert(`Sincronização concluída: ${data.chatsChecked || 0} conversas verificadas${moreMsg}, ${data.added || 0} nova(s) sugestão(ões).`);
+            alert(`Sincronização concluída: ${data.chatsChecked || 0} conversas verificadas (${data.chatsWithMessages || 0} com mensagens/etiquetas)${moreMsg}, ${data.added || 0} nova(s) sugestão(ões).`);
         } catch (e) {
             alert('Erro ao sincronizar conversas do WhatsApp.');
         } finally {

@@ -848,10 +848,16 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }).filter(Boolean);
         };
 
-        // Merge chats with saved contacts so saved customers not in top chats are also reachable
+        // Prioritize real chats (most recent first) and only add saved contacts that have labels
         const seenJids = new Set();
         const combinedChats = [];
-        chats.forEach(c => {
+        const sortedChats = [...chats].sort((a, b) => {
+            const ta = Number(a.conversationTimestamp || 0) || new Date(a.updatedAt || 0).getTime() || 0;
+            const tb = Number(b.conversationTimestamp || 0) || new Date(b.updatedAt || 0).getTime() || 0;
+            return tb - ta;
+        });
+
+        sortedChats.forEach(c => {
             const jid = c.remoteJid || c.id || '';
             if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast') {
                 seenJids.add(jid);
@@ -860,7 +866,8 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         });
         contactsList.forEach(ct => {
             const jid = ct.remoteJid || ct.id || '';
-            if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast' && !seenJids.has(jid)) {
+            const hasLabels = Array.isArray(ct.labels) && ct.labels.length > 0;
+            if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast' && !seenJids.has(jid) && hasLabels) {
                 seenJids.add(jid);
                 combinedChats.push({
                     remoteJid: jid,
@@ -951,7 +958,8 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                     userId: req.userId,
                     phone: resolvedPhone,
                     streamingService,
-                    purchaseDate
+                    purchaseDate,
+                    status: { $in: ['pending', 'approved'] }
                 });
                 if (exists) continue;
 
@@ -1082,12 +1090,17 @@ app.post('/api/whatsapp/send-renewal', requireAuth, async (req, res) => {
     }
 });
 
-// 7. Approve or reject a WhatsApp suggestion
+// 7. Approve or reject (delete) a WhatsApp suggestion
 app.patch('/api/whatsapp/suggestions/:id', requireAuth, async (req, res) => {
     try {
         const suggestion = await WhatsappSuggestion.findOne({ id: req.params.id, userId: req.userId });
         if (!suggestion) {
             return res.status(404).json({ error: 'Sugestão não encontrada.' });
+        }
+
+        if (req.body.status === 'rejected') {
+            await WhatsappSuggestion.deleteOne({ id: req.params.id, userId: req.userId });
+            return res.json({ success: true, deleted: true });
         }
 
         const allowedFields = ['name', 'phone', 'streamingService', 'category', 'planValue', 'purchaseDate', 'dueDate', 'status'];
