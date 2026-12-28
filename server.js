@@ -518,34 +518,47 @@ async function extractSubscriptionsWithGemini(contactName, phone, messagesText, 
         messagesText || '(Sem mensagens de texto recentes; considere apenas as etiquetas se indicarem assinatura)'
     ].filter(Boolean).join('\n');
 
-    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
+    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
     let lastErrorText = '';
     let lastStatus = 500;
 
-    for (const model of candidateModels) {
-        const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-            {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    contents: [{ parts: [{ text: prompt }] }],
-                    generationConfig: { responseMimeType: 'application/json' }
-                })
+    for (let attempt = 0; attempt < 2; attempt++) {
+        for (const model of candidateModels) {
+            const res = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: prompt }] }],
+                        generationConfig: { responseMimeType: 'application/json' }
+                    })
+                }
+            );
+
+            if (res.ok) {
+                const payload = await res.json();
+                const rawJson = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+                return JSON.parse(rawJson);
             }
-        );
 
-        if (res.ok) {
-            const payload = await res.json();
-            const rawJson = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-            return JSON.parse(rawJson);
+            lastStatus = res.status;
+            lastErrorText = await res.text();
+            if (![404, 429, 503].includes(res.status)) {
+                break;
+            }
         }
-
-        lastStatus = res.status;
-        lastErrorText = await res.text();
-        if (![404, 429, 503].includes(res.status)) {
+        if ([429, 503].includes(lastStatus) && attempt === 0) {
+            await new Promise(r => setTimeout(r, 1200));
+        } else {
             break;
         }
+    }
+
+    if ([429, 503].includes(lastStatus)) {
+        const err = new Error('Limite temporário de requisições do Gemini atingido. Aguarde ~30 segundos e tente novamente.');
+        err.statusCode = 429;
+        throw err;
     }
 
     throw new Error(`Gemini API HTTP ${lastStatus}: ${lastErrorText}`);
