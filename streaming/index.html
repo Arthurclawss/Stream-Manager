@@ -10,6 +10,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <!-- Lucide Icons CDN -->
     <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <!-- Custom CSS -->
     <link rel="stylesheet" href="style.css">
 </head>
@@ -40,9 +41,9 @@
                 <button class="nav-link" data-tab="tab-whatsapp">
                     <i data-lucide="message-circle"></i> WhatsApp Sync
                 </button>
-                <a href="/" class="nav-link">
+                <button class="nav-link" data-tab="tab-finance">
                     <i data-lucide="wallet"></i> Controle Financeiro
-                </a>
+                </button>
             </nav>
 
             <div class="sidebar-footer">
@@ -260,12 +261,21 @@
             <div id="tab-customers" class="tab-panel">
                 <section class="card filter-section">
                     <div class="filter-grid" style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center;">
-                        <div class="filter-group search-bar flex-grow-1" style="flex: 1; min-width: 240px;">
+                        <div class="filter-group search-bar flex-grow-1" style="flex: 1; min-width: 220px;">
                             <label for="search-customers" class="sr-only">Pesquisar clientes</label>
                             <div class="input-icon-group">
                                 <i data-lucide="search" class="input-icon"></i>
                                 <input type="text" id="search-customers" placeholder="Pesquisar por nome de cliente ou telefone...">
                             </div>
+                        </div>
+                        <div class="filter-group" style="min-width: 175px;">
+                            <label for="filter-customer-status" class="sr-only">Filtrar por status</label>
+                            <select id="filter-customer-status">
+                                <option value="all">Todos os Status</option>
+                                <option value="active">Em dia</option>
+                                <option value="warning">Vencendo (≤ 3 dias)</option>
+                                <option value="expired">Vencidos</option>
+                            </select>
                         </div>
                         <button type="button" id="btn-match-accounts-whatsapp" class="btn btn-secondary" title="Procurar e-mails das suas contas dentro das conversas do WhatsApp e vincular automaticamente">
                             <i data-lucide="link"></i> Vincular Contas pelo WhatsApp
@@ -371,6 +381,100 @@
                         <i data-lucide="inbox" class="empty-icon"></i>
                         <h4>Nenhuma sugestão pendente</h4>
                         <p>Conecte seu WhatsApp e clique em "Extrair Clientes" para importar contratos automaticamente.</p>
+                    </div>
+                </section>
+            </div>
+
+            <!-- TAB 5: CONTROLE FINANCEIRO INTEGRADO -->
+            <div id="tab-finance" class="tab-panel">
+                <section class="summary-cards" aria-label="Resumo Financeiro" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+                    <div class="stat-card card-active">
+                        <div class="stat-header">
+                            <span class="stat-title">Total de Vendas</span>
+                            <span class="stat-icon-bg">💰</span>
+                        </div>
+                        <div class="stat-value" id="fin-total-sales">R$ 0,00</div>
+                        <span class="stat-desc">Entradas acumuladas</span>
+                    </div>
+                    <div class="stat-card card-expired">
+                        <div class="stat-header">
+                            <span class="stat-title">Total de Despesas</span>
+                            <span class="stat-icon-bg">💸</span>
+                        </div>
+                        <div class="stat-value" id="fin-total-expenses">R$ 0,00</div>
+                        <span class="stat-desc">Custos e reposições</span>
+                    </div>
+                    <div class="stat-card card-info">
+                        <div class="stat-header">
+                            <span class="stat-title">Lucro Líquido</span>
+                            <span class="stat-icon-bg">📈</span>
+                        </div>
+                        <div class="stat-value" id="fin-net-profit">R$ 0,00</div>
+                        <span class="stat-desc">Vendas menos despesas</span>
+                    </div>
+                </section>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.5rem; margin-bottom: 1.5rem;">
+                    <section class="card" style="padding: 1.5rem;">
+                        <h3 style="margin: 0 0 1rem 0; font-size: 1.05rem;">Novo Lançamento Financeiro</h3>
+                        <form id="fin-form" style="display: flex; flex-direction: column; gap: 0.85rem;">
+                            <div class="form-row">
+                                <div class="form-group flex-1">
+                                    <label for="fin-sale">Venda (R$)</label>
+                                    <input type="number" step="0.01" min="0" id="fin-sale" placeholder="0,00">
+                                </div>
+                                <div class="form-group flex-1">
+                                    <label for="fin-expense">Despesa (R$)</label>
+                                    <input type="number" step="0.01" min="0" id="fin-expense" placeholder="0,00">
+                                </div>
+                            </div>
+                            <div class="form-row">
+                                <div class="form-group flex-1">
+                                    <label for="fin-desc">Descrição *</label>
+                                    <input type="text" id="fin-desc" placeholder="Ex: Renovação Netflix - João" required>
+                                </div>
+                                <div class="form-group" style="min-width: 150px;">
+                                    <label for="fin-date">Data *</label>
+                                    <input type="date" id="fin-date" required>
+                                </div>
+                            </div>
+                            <button type="submit" class="btn btn-primary" style="align-self: flex-start;">
+                                <i data-lucide="plus-circle"></i> Lançar Movimentação
+                            </button>
+                        </form>
+                    </section>
+
+                    <section class="card" style="padding: 1.5rem;">
+                        <h3 style="margin: 0 0 1rem 0; font-size: 1.05rem;">Desempenho Financeiro</h3>
+                        <div style="position: relative; height: 210px;">
+                            <canvas id="fin-chart"></canvas>
+                        </div>
+                    </section>
+                </div>
+
+                <section class="card customers-list-card">
+                    <div style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem;">
+                        <h4 style="margin: 0;">Histórico de Lançamentos</h4>
+                        <input type="text" id="fin-search" placeholder="Filtrar por descrição ou data..." style="padding: 0.45rem 0.75rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-size: 0.85rem; width: 240px;">
+                    </div>
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Data</th>
+                                    <th>Descrição</th>
+                                    <th>Venda</th>
+                                    <th>Despesa</th>
+                                    <th>Ações</th>
+                                </tr>
+                            </thead>
+                            <tbody id="fin-table-list"></tbody>
+                        </table>
+                    </div>
+                    <div id="fin-empty-state" class="empty-state hidden">
+                        <i data-lucide="wallet" class="empty-icon"></i>
+                        <h4>Nenhum lançamento registrado</h4>
+                        <p>Adicione uma venda/despesa acima ou aprove/renove clientes para lançar automaticamente.</p>
                     </div>
                 </section>
             </div>
@@ -559,26 +663,85 @@ Max: max1@gmail.com, max2@gmail.com" style="width: 100%; padding: 0.75rem; borde
         </div>
     </div>
 
+    <!-- MODAL: RENEW CUSTOMER CONTRACT (+30/90/180/365d + FINANCE) -->
+    <div id="modal-renew-contract" class="modal-overlay">
+        <div class="modal-card" style="max-width: 480px;">
+            <div class="modal-header">
+                <h3>Renovar Assinatura do Cliente</h3>
+                <button class="btn-close-modal" aria-label="Fechar modal"><i data-lucide="x"></i></button>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 1rem;">
+                <div id="renew-contract-customer-name" style="font-weight: 600; color: var(--text-primary);"></div>
+
+                <div class="form-group" style="margin: 0;">
+                    <label for="renew-contract-sub-select">Assinatura</label>
+                    <select id="renew-contract-sub-select"></select>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group flex-1" style="margin: 0;">
+                        <label for="renew-contract-days">Período da Renovação</label>
+                        <select id="renew-contract-days">
+                            <option value="30">Mensal (+30 dias)</option>
+                            <option value="90">Trimestral (+90 dias)</option>
+                            <option value="180">Semestral (+180 dias)</option>
+                            <option value="365">Anual (+365 dias)</option>
+                        </select>
+                    </div>
+                    <div class="form-group flex-1" style="margin: 0;">
+                        <label for="renew-contract-value">Valor Recebido (R$)</label>
+                        <input type="number" step="0.01" min="0" id="renew-contract-value" placeholder="0.00">
+                    </div>
+                </div>
+
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 0.85rem; cursor: pointer;">
+                    <input type="checkbox" id="renew-contract-finance" checked>
+                    Lançar venda automaticamente no Controle Financeiro
+                </label>
+
+                <div class="modal-footer" style="margin-top: 0.25rem;">
+                    <button type="button" class="btn btn-secondary btn-close-modal">Cancelar</button>
+                    <button type="button" id="btn-confirm-renew-contract" class="btn btn-primary">Confirmar Renovação</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- MODAL: SEND RENEWAL WHATSAPP MESSAGE -->
     <div id="modal-send-renewal" class="modal-overlay">
-        <div class="modal-card" style="max-width: 500px;">
+        <div class="modal-card" style="max-width: 540px;">
             <div class="modal-header">
                 <h3>Enviar Mensagem de Renovação</h3>
                 <button class="btn-close-modal" aria-label="Fechar modal"><i data-lucide="x"></i></button>
             </div>
-            <div style="display: flex; flex-direction: column; gap: 1rem;">
+            <div style="display: flex; flex-direction: column; gap: 0.9rem;">
                 <div id="renewal-customer-info" style="font-size: 0.9rem; color: var(--text-secondary);"></div>
 
+                <div class="form-row">
+                    <div class="form-group flex-1" style="margin: 0;">
+                        <label for="renewal-instance-select">WhatsApp de Envio</label>
+                        <select id="renewal-instance-select">
+                            <option value="">-- Nenhum WhatsApp conectado --</option>
+                        </select>
+                    </div>
+                    <div class="form-group flex-1" style="margin: 0;">
+                        <label for="renewal-template-select">Modelo de Mensagem</label>
+                        <select id="renewal-template-select">
+                            <option value="reminder">Lembrete de Vencimento</option>
+                            <option value="expired">Contrato Vencido</option>
+                            <option value="access">Envio de Acesso / Boas-vindas</option>
+                        </select>
+                    </div>
+                </div>
+
                 <div class="form-group" style="margin: 0;">
-                    <label for="renewal-instance-select">Enviar usando qual WhatsApp?</label>
-                    <select id="renewal-instance-select">
-                        <option value="">-- Nenhum WhatsApp conectado --</option>
-                    </select>
+                    <label for="renewal-pix-key">Sua Chave Pix Padrão (Salva automaticamente)</label>
+                    <input type="text" id="renewal-pix-key" placeholder="Ex: seuemail@pix.com ou CPF/CNPJ/Aleatória">
                 </div>
 
                 <div class="form-group" style="margin: 0;">
                     <label for="renewal-message-text">Mensagem Pronta</label>
-                    <textarea id="renewal-message-text" rows="4" style="width: 100%; padding: 0.75rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-family: inherit;"></textarea>
+                    <textarea id="renewal-message-text" rows="5" style="width: 100%; padding: 0.75rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-family: inherit;"></textarea>
                 </div>
 
                 <div class="modal-footer" style="margin-top: 0.25rem; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">

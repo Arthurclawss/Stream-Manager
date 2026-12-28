@@ -106,6 +106,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const modalSendRenewal = document.getElementById('modal-send-renewal');
     const renewalCustomerInfo = document.getElementById('renewal-customer-info');
     const renewalInstanceSelect = document.getElementById('renewal-instance-select');
+    const renewalTemplateSelect = document.getElementById('renewal-template-select');
+    const renewalPixKey = document.getElementById('renewal-pix-key');
     const renewalMessageText = document.getElementById('renewal-message-text');
     const btnConfirmSendRenewal = document.getElementById('btn-confirm-send-renewal');
     const btnRenewalWaFallback = document.getElementById('btn-renewal-wa-fallback');
@@ -128,9 +130,36 @@ document.addEventListener('DOMContentLoaded', () => {
     const accountsEmptyState = document.getElementById('accounts-empty-state');
 
     const searchCustomers = document.getElementById('search-customers');
+    const filterCustomerStatus = document.getElementById('filter-customer-status');
     const btnMatchAccountsWhatsapp = document.getElementById('btn-match-accounts-whatsapp');
     const customersTableList = document.getElementById('customers-table-list');
     const customersEmptyState = document.getElementById('customers-empty-state');
+
+    // Renew Customer Contract Modal
+    const modalRenewContract = document.getElementById('modal-renew-contract');
+    const renewContractCustomerName = document.getElementById('renew-contract-customer-name');
+    const renewContractSubSelect = document.getElementById('renew-contract-sub-select');
+    const renewContractDays = document.getElementById('renew-contract-days');
+    const renewContractValue = document.getElementById('renew-contract-value');
+    const renewContractFinance = document.getElementById('renew-contract-finance');
+    const btnConfirmRenewContract = document.getElementById('btn-confirm-renew-contract');
+    let activeRenewContractCust = null;
+
+    // Integrated Finance Tab
+    const finForm = document.getElementById('fin-form');
+    const finSale = document.getElementById('fin-sale');
+    const finExpense = document.getElementById('fin-expense');
+    const finDesc = document.getElementById('fin-desc');
+    const finDate = document.getElementById('fin-date');
+    const finSearch = document.getElementById('fin-search');
+    const finTotalSales = document.getElementById('fin-total-sales');
+    const finTotalExpenses = document.getElementById('fin-total-expenses');
+    const finNetProfit = document.getElementById('fin-net-profit');
+    const finTableList = document.getElementById('fin-table-list');
+    const finEmptyState = document.getElementById('fin-empty-state');
+    const finChartCanvas = document.getElementById('fin-chart');
+    let financeTransactions = [];
+    let finChartInstance = null;
 
     const PLAN_CATALOG = [
         { name: 'Netflix Premium 4K (Tela)', price: 8.00, days: 30 },
@@ -286,13 +315,19 @@ document.addEventListener('DOMContentLoaded', () => {
         filterPlatform.addEventListener('change', updateAccountsTab);
         filterStatus.addEventListener('change', updateAccountsTab);
         searchCustomers.addEventListener('input', updateCustomersTab);
+        if (filterCustomerStatus) {
+            filterCustomerStatus.addEventListener('change', updateCustomersTab);
+        }
 
         // Core UI Update (Loads from local database with localStorage fallback)
         loadAllData();
+        loadFinanceTransactions();
         populatePlanCatalogDatalist();
         loadWhatsappStatus();
         setupWhatsappTab();
         setupRenewalModal();
+        setupRenewContractModal();
+        setupFinanceTab();
 
         // Lucide
         if (window.lucide) {
@@ -709,6 +744,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     pageTitle.textContent = 'WhatsApp Sync';
                     loadWhatsappStatus();
                     loadWhatsappSuggestions();
+                } else if (targetTab === 'tab-finance') {
+                    pageTitle.textContent = 'Controle Financeiro';
+                    renderFinanceTab();
                 }
 
                 // Refresh tab content
@@ -796,11 +834,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 modalCustomer.classList.remove('active');
                 if (modalImportAccounts) modalImportAccounts.classList.remove('active');
                 if (modalSendRenewal) modalSendRenewal.classList.remove('active');
+                if (modalRenewContract) modalRenewContract.classList.remove('active');
             });
         });
 
         // Close on overlay click
-        [modalAccount, modalCustomer, modalImportAccounts, modalSendRenewal].filter(Boolean).forEach(modal => {
+        [modalAccount, modalCustomer, modalImportAccounts, modalSendRenewal, modalRenewContract].filter(Boolean).forEach(modal => {
             modal.addEventListener('click', (e) => {
                 if (e.target === modal) {
                     modal.classList.remove('active');
@@ -1578,10 +1617,32 @@ document.addEventListener('DOMContentLoaded', () => {
     function updateCustomersTab() {
         customersTableList.innerHTML = '';
         const searchVal = searchCustomers.value.toLowerCase().trim();
+        const statusFilter = filterCustomerStatus ? filterCustomerStatus.value : 'all';
+
+        const getCustomerContractStatus = (cust) => {
+            const subs = getCustomerSubscriptions(cust);
+            let worstDays = null;
+            subs.forEach(sub => {
+                const acc = accounts.find(a => a.id == sub.accountId);
+                const d = sub.dueDate || (acc ? acc.expiryDate : '');
+                if (!d) return;
+                const diff = getDaysDifference(d);
+                if (worstDays === null || diff < worstDays) worstDays = diff;
+            });
+            if (worstDays === null) return 'active';
+            if (worstDays < 0) return 'expired';
+            if (worstDays <= 3) return 'warning';
+            return 'active';
+        };
 
         const filtered = customers.filter(cust => {
             const phoneStr = cust.phone || '';
-            return cust.name.toLowerCase().includes(searchVal) || phoneStr.includes(searchVal);
+            const matchesSearch = cust.name.toLowerCase().includes(searchVal) || phoneStr.includes(searchVal);
+            if (!matchesSearch) return false;
+            if (statusFilter !== 'all') {
+                return getCustomerContractStatus(cust) === statusFilter;
+            }
+            return true;
         });
 
         filtered.sort((a, b) => a.name.localeCompare(b.name));
@@ -1660,7 +1721,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const waButtonHTML = cust.phone
                 ? `<button type="button" class="btn-table-action btn-table-action-whatsapp btn-open-renewal" title="Enviar mensagem pronta de renovação" style="width: auto; padding: 0 8px; gap: 4px; font-size: 0.75rem; font-weight: 600;">
-                        <i data-lucide="message-circle"></i> Renovar
+                        <i data-lucide="message-circle"></i> Msg
                    </button>`
                 : '';
 
@@ -1677,6 +1738,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td>${dateParts.join('')}</td>
                 <td class="cell-actions-target">
                     <div class="table-actions">
+                        <button type="button" class="btn-table-action btn-table-action-renew btn-renew-contract" title="Renovar assinatura (+30/90/180/365 dias) e lançar no financeiro">
+                            <i data-lucide="refresh-cw"></i>
+                        </button>
                         ${waButtonHTML}
                         <button class="btn-table-action btn-table-action-edit" title="Editar cliente">
                             <i data-lucide="edit-2"></i>
@@ -1688,6 +1752,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 </td>
             `;
 
+            const btnRenewContract = tr.querySelector('.btn-renew-contract');
+            if (btnRenewContract) {
+                btnRenewContract.addEventListener('click', () => openRenewContractModal(cust));
+            }
             const btnRenewal = tr.querySelector('.btn-open-renewal');
             if (btnRenewal) {
                 btnRenewal.addEventListener('click', () => openRenewalModal(cust, subs[0] || {}));
@@ -1740,9 +1808,270 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // --- Renewal Message Modal (Manual Button Send) ---
+    // --- Integrated Finance Tab & Auto-Recording ---
+    function setupFinanceTab() {
+        if (finDate) finDate.value = getLocalTodayDate();
+        if (finSearch) finSearch.addEventListener('input', renderFinanceTab);
+        if (finForm) {
+            finForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const saleVal = parseFloat(finSale.value) || 0;
+                const expenseVal = parseFloat(finExpense.value) || 0;
+                const descVal = finDesc.value.trim();
+                const dateVal = finDate.value || getLocalTodayDate();
+                if (!descVal || (saleVal <= 0 && expenseVal <= 0)) {
+                    alert('Informe uma descrição e um valor de venda ou despesa.');
+                    return;
+                }
+                financeTransactions.push({
+                    id: Date.now(),
+                    sale: saleVal,
+                    expense: expenseVal,
+                    description: descVal,
+                    date: dateVal
+                });
+                await saveFinanceTransactions();
+                finForm.reset();
+                finDate.value = getLocalTodayDate();
+                renderFinanceTab();
+            });
+        }
+    }
+
+    async function loadFinanceTransactions() {
+        try {
+            const res = await fetch('/api/finance/transactions', {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (res.ok) {
+                financeTransactions = await res.json();
+            } else {
+                throw new Error('Finance API error');
+            }
+        } catch {
+            financeTransactions = JSON.parse(localStorage.getItem('financadia_transactions')) || [];
+        }
+        renderFinanceTab();
+    }
+
+    async function saveFinanceTransactions() {
+        localStorage.setItem('financadia_transactions', JSON.stringify(financeTransactions));
+        try {
+            await fetch('/api/finance/transactions', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify(financeTransactions)
+            });
+        } catch (e) {
+            console.warn('Erro ao salvar financeiro:', e);
+        }
+    }
+
+    async function recordFinanceSale(amount, description, dateIso) {
+        const val = Number(amount) || 0;
+        if (val <= 0) return;
+        financeTransactions.push({
+            id: Date.now() + Math.floor(Math.random() * 10000),
+            sale: val,
+            expense: 0,
+            description,
+            date: dateIso || getLocalTodayDate()
+        });
+        await saveFinanceTransactions();
+        renderFinanceTab();
+    }
+
+    function renderFinanceTab() {
+        if (!finTableList) return;
+        const formatBRL = (v) => `R$ ${Number(v || 0).toFixed(2).replace('.', ',')}`;
+        const totalSales = financeTransactions.reduce((acc, t) => acc + (Number(t.sale) || 0), 0);
+        const totalExpenses = financeTransactions.reduce((acc, t) => acc + (Number(t.expense) || 0), 0);
+        const net = totalSales - totalExpenses;
+
+        if (finTotalSales) finTotalSales.textContent = formatBRL(totalSales);
+        if (finTotalExpenses) finTotalExpenses.textContent = formatBRL(totalExpenses);
+        if (finNetProfit) finNetProfit.textContent = formatBRL(net);
+
+        const q = (finSearch ? finSearch.value : '').toLowerCase().trim();
+        const filtered = [...financeTransactions]
+            .filter(t => !q || String(t.description || '').toLowerCase().includes(q) || String(t.date || '').includes(q))
+            .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+        finTableList.innerHTML = '';
+        if (filtered.length === 0) {
+            if (finEmptyState) finEmptyState.classList.remove('hidden');
+        } else {
+            if (finEmptyState) finEmptyState.classList.add('hidden');
+            filtered.forEach(tx => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${formatDateBR(tx.date)}</td>
+                    <td style="font-weight: 500;">${tx.description || '—'}</td>
+                    <td style="color: #10b981; font-weight: 600;">${tx.sale > 0 ? formatBRL(tx.sale) : '—'}</td>
+                    <td style="color: #ef4444; font-weight: 600;">${tx.expense > 0 ? formatBRL(tx.expense) : '—'}</td>
+                    <td>
+                        <button type="button" class="btn-table-action btn-table-action-delete" title="Excluir lançamento">
+                            <i data-lucide="trash-2"></i>
+                        </button>
+                    </td>
+                `;
+                tr.querySelector('.btn-table-action-delete').addEventListener('click', async () => {
+                    financeTransactions = financeTransactions.filter(t => t.id !== tx.id);
+                    await saveFinanceTransactions();
+                    renderFinanceTab();
+                });
+                finTableList.appendChild(tr);
+            });
+        }
+        renderFinanceChart();
+        if (window.lucide) lucide.createIcons();
+    }
+
+    function renderFinanceChart() {
+        if (!finChartCanvas || typeof Chart === 'undefined') return;
+        if (finChartInstance) {
+            finChartInstance.destroy();
+            finChartInstance = null;
+        }
+        const byDate = {};
+        financeTransactions.forEach(t => {
+            const d = t.date || getLocalTodayDate();
+            if (!byDate[d]) byDate[d] = { sale: 0, expense: 0 };
+            byDate[d].sale += Number(t.sale) || 0;
+            byDate[d].expense += Number(t.expense) || 0;
+        });
+        const labels = Object.keys(byDate).sort().slice(-10);
+        finChartInstance = new Chart(finChartCanvas.getContext('2d'), {
+            type: 'bar',
+            data: {
+                labels: labels.map(d => formatDateBR(d)),
+                datasets: [
+                    { label: 'Vendas (R$)', data: labels.map(d => byDate[d].sale), backgroundColor: '#1a73e8', borderRadius: 6 },
+                    { label: 'Despesas (R$)', data: labels.map(d => byDate[d].expense), backgroundColor: '#ea4335', borderRadius: 6 }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { position: 'bottom' } },
+                scales: { y: { beginAtZero: true } }
+            }
+        });
+    }
+
+    // --- Quick Renew Customer Contract (+30/90/180/365d + Auto Finance) ---
+    function setupRenewContractModal() {
+        if (!btnConfirmRenewContract) return;
+        if (renewContractSubSelect) {
+            renewContractSubSelect.addEventListener('change', () => {
+                if (!activeRenewContractCust) return;
+                const subs = getCustomerSubscriptions(activeRenewContractCust);
+                const sub = subs[parseInt(renewContractSubSelect.value, 10)] || subs[0];
+                if (sub) {
+                    const days = parseDaysFromCategoryText(sub.category) || 30;
+                    renewContractDays.value = String(days);
+                    renewContractValue.value = sub.planValue || 0;
+                }
+            });
+        }
+        btnConfirmRenewContract.addEventListener('click', async () => {
+            if (!activeRenewContractCust) return;
+            const subs = getCustomerSubscriptions(activeRenewContractCust);
+            const idx = parseInt(renewContractSubSelect.value, 10) || 0;
+            const sub = subs[idx];
+            if (!sub) return;
+
+            const days = parseInt(renewContractDays.value, 10) || 30;
+            const val = parseFloat(renewContractValue.value) || 0;
+            const todayIso = getLocalTodayDate();
+            const baseDate = sub.dueDate && getDaysDifference(sub.dueDate) > 0 ? sub.dueDate : todayIso;
+            const newDue = addDaysToDateIso(baseDate, days);
+
+            sub.dueDate = newDue;
+            if (val > 0) sub.planValue = val;
+            sub.category = days === 365 ? 'Anual (365d)' : days === 180 ? 'Semestral (180d)' : days === 90 ? 'Trimestral (90d)' : 'Mensal (30d)';
+            activeRenewContractCust.subscriptions = subs;
+            if (idx === 0) {
+                activeRenewContractCust.dueDate = newDue;
+                activeRenewContractCust.category = sub.category;
+                if (val > 0) activeRenewContractCust.planValue = val;
+            }
+
+            await saveCustomers();
+
+            if (renewContractFinance && renewContractFinance.checked && val > 0) {
+                const acc = accounts.find(a => a.id == sub.accountId);
+                const svc = sub.streamingService || (acc ? acc.platform : 'Assinatura');
+                await recordFinanceSale(val, `Renovação ${svc} - ${activeRenewContractCust.name}`, todayIso);
+            }
+
+            modalRenewContract.classList.remove('active');
+            updateUI();
+            renderNotificationsUI();
+        });
+    }
+
+    function openRenewContractModal(cust) {
+        if (!modalRenewContract) return;
+        activeRenewContractCust = cust;
+        renewContractCustomerName.textContent = `Cliente: ${cust.name}`;
+        const subs = getCustomerSubscriptions(cust);
+        renewContractSubSelect.innerHTML = subs.map((s, idx) => {
+            const acc = accounts.find(a => a.id == s.accountId);
+            const label = s.streamingService || (acc ? acc.platform : `Assinatura ${idx + 1}`);
+            return `<option value="${idx}">${label} (Vence: ${s.dueDate ? formatDateBR(s.dueDate) : '—'})</option>`;
+        }).join('');
+
+        const first = subs[0] || {};
+        const days = parseDaysFromCategoryText(first.category) || 30;
+        renewContractDays.value = String(days);
+        renewContractValue.value = first.planValue || 0;
+        modalRenewContract.classList.add('active');
+    }
+
+    // --- Renewal Message Modal (Manual Button Send + Pix + Templates) ---
+    function buildRenewalTemplateMessage(templateType, target, pixKey) {
+        const { name, serviceLabel, planLabel, dueDate, planValue } = target;
+        const dueStr = dueDate ? formatDateBR(dueDate) : 'breve';
+        const valStr = planValue > 0 ? `R$ ${Number(planValue).toFixed(2).replace('.', ',')}` : '';
+        const pixLine = pixKey ? `\nChave Pix: ${pixKey}` : '';
+
+        if (templateType === 'expired') {
+            return `Olá, ${name}! Sua assinatura de ${serviceLabel} (${planLabel}) venceu em ${dueStr}.${valStr ? ` Valor: ${valStr}.` : ''}${pixLine}\nGostaria de renovar para reativar seu acesso?`;
+        }
+        if (templateType === 'access') {
+            return `Olá, ${name}! Segue a confirmação da sua assinatura de ${serviceLabel} (${planLabel}), válida até ${dueStr}.${valStr ? ` Valor: ${valStr}.` : ''}\nQualquer dúvida estou à disposição!`;
+        }
+        return `Olá, ${name}! Passando para lembrar que sua assinatura de ${serviceLabel} (${planLabel}) vence em ${dueStr}.${valStr ? ` Valor: ${valStr}.` : ''}${pixLine}\nDeseja renovar para continuar assistindo?`;
+    }
+
     function setupRenewalModal() {
         if (!btnConfirmSendRenewal) return;
+        const pixStorageKey = `sm_pix_key_${username || 'default'}`;
+
+        if (renewalPixKey) {
+            renewalPixKey.value = localStorage.getItem(pixStorageKey) || '';
+            renewalPixKey.addEventListener('input', () => {
+                localStorage.setItem(pixStorageKey, renewalPixKey.value.trim());
+                if (activeRenewalTarget && renewalTemplateSelect) {
+                    const msg = buildRenewalTemplateMessage(renewalTemplateSelect.value, activeRenewalTarget, renewalPixKey.value.trim());
+                    renewalMessageText.value = msg;
+                }
+            });
+        }
+
+        if (renewalTemplateSelect) {
+            renewalTemplateSelect.addEventListener('change', () => {
+                if (!activeRenewalTarget) return;
+                const pix = renewalPixKey ? renewalPixKey.value.trim() : '';
+                const msg = buildRenewalTemplateMessage(renewalTemplateSelect.value, activeRenewalTarget, pix);
+                renewalMessageText.value = msg;
+            });
+        }
+
         btnConfirmSendRenewal.addEventListener('click', async () => {
             if (!activeRenewalTarget) return;
             const message = renewalMessageText.value.trim();
@@ -1795,15 +2124,16 @@ document.addEventListener('DOMContentLoaded', () => {
         const serviceLabel = sub.streamingService || (acc ? acc.platform : 'Streaming');
         const planLabel = sub.category || (acc ? acc.plan : 'assinatura');
         const dueDate = sub.dueDate || (acc ? acc.expiryDate : '');
+        const planValue = Number(sub.planValue || 0);
         const daysLeft = dueDate ? getDaysDifference(dueDate) : null;
 
-        let defaultMsg = `Olá, ${cust.name}! Passando para lembrar que sua assinatura de ${serviceLabel} (${planLabel}) vence em ${dueDate ? formatDateBR(dueDate) : 'breve'}. `;
-        if (daysLeft !== null && daysLeft < 0) {
-            defaultMsg = `Olá, ${cust.name}! Sua assinatura de ${serviceLabel} (${planLabel}) venceu em ${formatDateBR(dueDate)}. `;
-        }
-        defaultMsg += `Gostaria de realizar a renovação para continuar assistindo?`;
+        const defaultTemplate = (daysLeft !== null && daysLeft < 0) ? 'expired' : 'reminder';
+        if (renewalTemplateSelect) renewalTemplateSelect.value = defaultTemplate;
 
-        activeRenewalTarget = { phone: cust.phone, name: cust.name };
+        const pixKey = renewalPixKey ? renewalPixKey.value.trim() : '';
+        activeRenewalTarget = { phone: cust.phone, name: cust.name, serviceLabel, planLabel, dueDate, planValue };
+        const defaultMsg = buildRenewalTemplateMessage(defaultTemplate, activeRenewalTarget, pixKey);
+
         renewalCustomerInfo.textContent = `Para: ${cust.name} (+55 ${cust.phone})`;
         renewalMessageText.value = defaultMsg;
 
@@ -2225,6 +2555,12 @@ document.addEventListener('DOMContentLoaded', () => {
                         }
                         await saveCustomers();
 
+                        for (const p of itemsPayload) {
+                            if (p.planValue > 0) {
+                                await recordFinanceSale(p.planValue, `Assinatura ${p.streamingService || 'Streaming'} - ${nameVal || phoneVal}`, p.purchaseDate || getLocalTodayDate());
+                            }
+                        }
+
                         await fetch('/api/whatsapp/suggestions/approve-all', {
                             method: 'POST',
                             headers: {
@@ -2330,6 +2666,12 @@ document.addEventListener('DOMContentLoaded', () => {
             });
 
             await saveCustomers();
+
+            for (const p of items) {
+                if (p.planValue > 0) {
+                    await recordFinanceSale(p.planValue, `Assinatura ${p.streamingService || 'Streaming'} - ${p.name || p.phone}`, p.purchaseDate || getLocalTodayDate());
+                }
+            }
 
             await fetch('/api/whatsapp/suggestions/approve-all', {
                 method: 'POST',
