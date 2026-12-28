@@ -481,18 +481,83 @@ function addDaysIso(dateIso, days) {
     return d.toISOString().slice(0, 10);
 }
 
+const PLAN_CATALOG = [
+    { name: 'Netflix Premium 4K (Tela)', price: 8.00, days: 30, aliases: ['netflix', 'netflix premium'] },
+    { name: 'Apple TV (Tela)', price: 2.00, days: 30, aliases: ['apple tv', 'apple'] },
+    { name: 'Apple TV + MLS (Tela)', price: 3.00, days: 30, aliases: ['apple tv + mls', 'apple mls'] },
+    { name: 'Canva Premium', price: 2.00, days: 30, aliases: ['canva'] },
+    { name: 'Crunchyroll Mega Fan', price: 3.00, days: 30, aliases: ['crunchyroll'] },
+    { name: 'ChatGPT Go (1 Acesso)', price: 8.00, days: 30, aliases: ['chatgpt', 'chatgpt go'] },
+    { name: 'ChatGPT Go (No seu e-mail)', price: 12.00, days: 30, aliases: ['chatgpt email'] },
+    { name: 'CapCut Mensal (1 Acesso)', price: 9.00, days: 30, aliases: ['capcut'] },
+    { name: 'Disney Premium (Tela)', price: 5.00, days: 30, aliases: ['disney', 'disney+'] },
+    { name: 'Duolingo Plano Max', price: 5.00, days: 30, aliases: ['duolingo'] },
+    { name: 'Spotify Premium 3 Meses', price: 8.00, days: 90, aliases: ['spotify', 'spotify 3 meses'] },
+    { name: 'Deezer Individual', price: 3.00, days: 30, aliases: ['deezer'] },
+    { name: 'YouTube Premium 1 Mês', price: 5.00, days: 30, aliases: ['youtube', 'youtube premium'] },
+    { name: 'HBO Max c/ Anúncio (Tela)', price: 2.00, days: 30, aliases: ['hbo', 'hbo max', 'max'] },
+    { name: 'Paramount Plus + UFC', price: 3.00, days: 30, aliases: ['paramount', 'paramount+', 'paramount plus'] },
+    { name: 'Sky+ Completa (Tela)', price: 9.00, days: 30, aliases: ['sky', 'sky+', 'sky completa'] },
+    { name: 'Prime Video (Tela)', price: 3.00, days: 30, aliases: ['prime', 'prime video'] },
+    { name: 'Premiere (Tela)', price: 4.00, days: 30, aliases: ['premiere'] },
+    { name: 'Telecine (Tela)', price: 0, days: 30, aliases: ['telecine'] },
+    { name: 'Globoplay + Canais (Tela)', price: 0, days: 30, aliases: ['globoplay'] },
+    { name: 'Claro TV (Tela)', price: 2.00, days: 30, aliases: ['claro', 'claro tv'] },
+    { name: 'Claro TV + HBO Max (Tela)', price: 3.00, days: 30, aliases: ['claro hbo', 'claro tv + hbomax'] },
+    { name: 'Claro TV + Paramount', price: 6.00, days: 30, aliases: ['claro paramount'] },
+    { name: 'Claro TV + Premiere (Tela)', price: 5.00, days: 30, aliases: ['claro premiere'] },
+    { name: 'Claro TV + HBO Max + Premiere', price: 6.00, days: 30, aliases: ['claro hbo premiere'] },
+    { name: 'Claro TV + Telecine', price: 6.00, days: 30, aliases: ['claro telecine'] },
+    { name: 'Claro TV + Completa (Tela)', price: 10.00, days: 30, aliases: ['claro completa'] },
+    { name: 'IPTV 1 Mês (2 Acessos)', price: 0, days: 30, aliases: ['iptv', 'iptv 1 mes'] },
+    { name: 'IPTV 3 Meses (2 Acessos)', price: 15.00, days: 90, aliases: ['iptv 3 meses'] },
+    { name: 'IPTV 6 Meses (2 Acessos)', price: 25.00, days: 180, aliases: ['iptv 6 meses'] },
+    { name: 'IPTV Anual (2 Acessos)', price: 30.00, days: 365, aliases: ['iptv anual'] },
+    { name: 'UniTV Mensal', price: 0, days: 30, aliases: ['unitv'] },
+    { name: 'Viki Rakuten Plus (Tela)', price: 4.00, days: 30, aliases: ['viki', 'rakuten'] },
+    { name: 'TV Express Mensal', price: 15.00, days: 30, aliases: ['tv express'] },
+    { name: 'Mubi (Tela)', price: 5.00, days: 30, aliases: ['mubi'] },
+    { name: 'ReelShort (1 Acesso)', price: 15.00, days: 30, aliases: ['reelshort'] },
+    { name: 'YouCine (Tela)', price: 15.00, days: 30, aliases: ['youcine'] },
+    { name: 'Kocowa Doramas (Tela)', price: 7.00, days: 30, aliases: ['kocowa'] },
+    { name: 'Vivo Play (Tela)', price: 0, days: 30, aliases: ['vivo', 'vivo play'] },
+    { name: 'Vivo Play Completa (Tela)', price: 7.00, days: 30, aliases: ['vivo completa', 'vivo play completa'] },
+    { name: 'Tufos (1 Acesso)', price: 5.00, days: 30, aliases: ['tufos'] },
+    { name: 'Grupos de OnlyFans', price: 5.00, days: 30, aliases: ['onlyfans'] },
+    { name: 'Brasil Paralelo (Tela)', price: 5.00, days: 30, aliases: ['brasil paralelo'] },
+    { name: 'Picsart (1 Acesso)', price: 0, days: 30, aliases: ['picsart'] },
+    { name: 'RecordPlus (Tela)', price: 0, days: 30, aliases: ['recordplus', 'record'] },
+    { name: 'Combate (Tela)', price: 3.00, days: 30, aliases: ['combate'] }
+];
+
+function matchCatalogPlan(labelText) {
+    const clean = String(labelText || '').trim().toLowerCase();
+    if (!clean) return null;
+    return PLAN_CATALOG.find(p =>
+        p.name.toLowerCase() === clean || p.aliases.some(a => clean === a || clean.includes(a))
+    ) || null;
+}
+
+function getPeriodDaysFromLabel(labelText) {
+    const lower = String(labelText || '').toLowerCase();
+    if (lower.includes('365') || lower.includes('anual') || lower.includes('1 ano') || lower.includes('12 mes')) return { days: 365, category: 'Anual (365d)' };
+    if (lower.includes('180') || lower.includes('semestral') || lower.includes('6 mes')) return { days: 180, category: 'Semestral (180d)' };
+    if (lower.includes('90') || lower.includes('trimestral') || lower.includes('3 mes')) return { days: 90, category: 'Trimestral (90d)' };
+    if (lower.includes('30') || lower.includes('mensal') || lower.includes('1 mes') || lower.includes('1 mês')) return { days: 30, category: 'Mensal (30d)' };
+    return null;
+}
+
 /**
- * Deterministic extraction from WhatsApp Business labels (fast, zero AI rate limits).
- * Uses today's date as purchaseDate and +30 days as default dueDate.
+ * Deterministic extraction from WhatsApp Business labels + PLAN_CATALOG.
+ * Supports 30, 90, 180, and 365 day durations.
  */
-function extractSubscriptionsFromLabels(chatLabels, todayIso, defaultDueIso) {
+function extractSubscriptionsFromLabels(chatLabels, todayIso) {
     if (!Array.isArray(chatLabels) || chatLabels.length === 0) return [];
 
-    const periodKeywords = ['mensal', 'trimestral', 'semestral', 'anual', 'semanal', 'quinzenal', 'tela', 'familia', 'família', 'revenda', 'vip'];
     const ignoredLabels = ['novo cliente', 'novos clientes', 'pendente', 'pago', 'aguardando', 'atendimento', 'finalizado'];
-
     const periodLabels = [];
     const serviceLabels = [];
+    let explicitPeriod = null;
 
     for (const raw of chatLabels) {
         const clean = String(raw || '').trim();
@@ -500,23 +565,34 @@ function extractSubscriptionsFromLabels(chatLabels, todayIso, defaultDueIso) {
         const lower = clean.toLowerCase();
         if (ignoredLabels.includes(lower)) continue;
 
-        if (periodKeywords.some(k => lower === k)) {
-            periodLabels.push(clean);
+        const periodMatch = getPeriodDaysFromLabel(clean);
+        const catalogMatch = matchCatalogPlan(clean);
+
+        if (periodMatch && !catalogMatch) {
+            explicitPeriod = periodMatch;
+            periodLabels.push(periodMatch.category);
         } else {
             serviceLabels.push(clean);
         }
     }
 
-    const defaultCategory = periodLabels.join(' / ') || 'Mensal';
     const targets = serviceLabels.length > 0 ? serviceLabels : periodLabels;
 
-    return targets.map(label => ({
-        streamingService: label,
-        category: defaultCategory,
-        planValue: 0,
-        purchaseDate: todayIso,
-        dueDate: defaultDueIso
-    }));
+    return targets.map(label => {
+        const catalogMatch = matchCatalogPlan(label);
+        const days = explicitPeriod ? explicitPeriod.days : (catalogMatch ? catalogMatch.days : 30);
+        const category = explicitPeriod
+            ? explicitPeriod.category
+            : (days === 365 ? 'Anual (365d)' : days === 180 ? 'Semestral (180d)' : days === 90 ? 'Trimestral (90d)' : 'Mensal (30d)');
+
+        return {
+            streamingService: catalogMatch ? catalogMatch.name : label,
+            category,
+            planValue: catalogMatch ? catalogMatch.price : 0,
+            purchaseDate: todayIso,
+            dueDate: addDaysIso(todayIso, days)
+        };
+    });
 }
 
 async function refreshInstanceState(instance) {
@@ -989,10 +1065,10 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             if (chatLabels.length > 0) chatsWithLabels++;
 
             const subs = chatLabels.length > 0
-                ? extractSubscriptionsFromLabels(chatLabels, todayIso, defaultDueIso)
+                ? extractSubscriptionsFromLabels(chatLabels, todayIso)
                 : [{
                     streamingService: '',
-                    category: 'Mensal',
+                    category: 'Mensal (30d)',
                     planValue: 0,
                     purchaseDate: todayIso,
                     dueDate: defaultDueIso

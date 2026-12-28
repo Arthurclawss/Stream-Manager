@@ -121,6 +121,104 @@ document.addEventListener('DOMContentLoaded', () => {
     const customersTableList = document.getElementById('customers-table-list');
     const customersEmptyState = document.getElementById('customers-empty-state');
 
+    const PLAN_CATALOG = [
+        { name: 'Netflix Premium 4K (Tela)', price: 8.00, days: 30 },
+        { name: 'Apple TV (Tela)', price: 2.00, days: 30 },
+        { name: 'Apple TV + MLS (Tela)', price: 3.00, days: 30 },
+        { name: 'Canva Premium', price: 2.00, days: 30 },
+        { name: 'Crunchyroll Mega Fan', price: 3.00, days: 30 },
+        { name: 'ChatGPT Go (1 Acesso)', price: 8.00, days: 30 },
+        { name: 'ChatGPT Go (No seu e-mail)', price: 12.00, days: 30 },
+        { name: 'CapCut Mensal (1 Acesso)', price: 9.00, days: 30 },
+        { name: 'Disney Premium (Tela)', price: 5.00, days: 30 },
+        { name: 'Duolingo Plano Max', price: 5.00, days: 30 },
+        { name: 'Spotify Premium 3 Meses', price: 8.00, days: 90 },
+        { name: 'Deezer Individual', price: 3.00, days: 30 },
+        { name: 'YouTube Premium 1 Mês', price: 5.00, days: 30 },
+        { name: 'HBO Max c/ Anúncio (Tela)', price: 2.00, days: 30 },
+        { name: 'Paramount Plus + UFC', price: 3.00, days: 30 },
+        { name: 'Sky+ Completa (Tela)', price: 9.00, days: 30 },
+        { name: 'Prime Video (Tela)', price: 3.00, days: 30 },
+        { name: 'Premiere (Tela)', price: 4.00, days: 30 },
+        { name: 'Telecine (Tela)', price: 0, days: 30 },
+        { name: 'Globoplay + Canais (Tela)', price: 0, days: 30 },
+        { name: 'Claro TV (Tela)', price: 2.00, days: 30 },
+        { name: 'Claro TV + HBO Max (Tela)', price: 3.00, days: 30 },
+        { name: 'Claro TV + Paramount', price: 6.00, days: 30 },
+        { name: 'Claro TV + Premiere (Tela)', price: 5.00, days: 30 },
+        { name: 'Claro TV + HBO Max + Premiere', price: 6.00, days: 30 },
+        { name: 'Claro TV + Telecine', price: 6.00, days: 30 },
+        { name: 'Claro TV + Completa (Tela)', price: 10.00, days: 30 },
+        { name: 'IPTV 1 Mês (2 Acessos)', price: 0, days: 30 },
+        { name: 'IPTV 3 Meses (2 Acessos)', price: 15.00, days: 90 },
+        { name: 'IPTV 6 Meses (2 Acessos)', price: 25.00, days: 180 },
+        { name: 'IPTV Anual (2 Acessos)', price: 30.00, days: 365 },
+        { name: 'UniTV Mensal', price: 0, days: 30 },
+        { name: 'Viki Rakuten Plus (Tela)', price: 4.00, days: 30 },
+        { name: 'TV Express Mensal', price: 15.00, days: 30 },
+        { name: 'Mubi (Tela)', price: 5.00, days: 30 },
+        { name: 'ReelShort (1 Acesso)', price: 15.00, days: 30 },
+        { name: 'YouCine (Tela)', price: 15.00, days: 30 },
+        { name: 'Kocowa Doramas (Tela)', price: 7.00, days: 30 },
+        { name: 'Vivo Play (Tela)', price: 0, days: 30 },
+        { name: 'Vivo Play Completa (Tela)', price: 7.00, days: 30 },
+        { name: 'Tufos (1 Acesso)', price: 5.00, days: 30 },
+        { name: 'Grupos de OnlyFans', price: 5.00, days: 30 },
+        { name: 'Brasil Paralelo (Tela)', price: 5.00, days: 30 },
+        { name: 'Picsart (1 Acesso)', price: 0, days: 30 },
+        { name: 'RecordPlus (Tela)', price: 0, days: 30 },
+        { name: 'Combate (Tela)', price: 3.00, days: 30 }
+    ];
+
+    function populatePlanCatalogDatalist() {
+        const dl = document.getElementById('plan-catalog-datalist');
+        if (!dl) return;
+        dl.innerHTML = PLAN_CATALOG.map(p => `<option value="${p.name}">`).join('');
+    }
+
+    function addDaysToDateIso(dateIso, days) {
+        const base = dateIso || getLocalTodayDate();
+        const d = new Date(`${base}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate() + days);
+        return d.toISOString().slice(0, 10);
+    }
+
+    function parseDaysFromCategoryText(catText) {
+        const lower = String(catText || '').toLowerCase();
+        if (lower.includes('365') || lower.includes('anual') || lower.includes('1 ano')) return 365;
+        if (lower.includes('180') || lower.includes('semestral') || lower.includes('6 mes')) return 180;
+        if (lower.includes('90') || lower.includes('trimestral') || lower.includes('3 mes')) return 90;
+        if (lower.includes('30') || lower.includes('mensal') || lower.includes('1 mes') || lower.includes('1 mês')) return 30;
+        return null;
+    }
+
+    function attachCatalogAutoFill(serviceInput, categoryInput, valueInput, purchaseInput, dueInput) {
+        if (serviceInput) {
+            serviceInput.setAttribute('list', 'plan-catalog-datalist');
+            serviceInput.addEventListener('change', () => {
+                const match = PLAN_CATALOG.find(p => p.name.toLowerCase() === serviceInput.value.trim().toLowerCase());
+                if (match) {
+                    if (valueInput && match.price > 0) valueInput.value = match.price;
+                    if (categoryInput) {
+                        categoryInput.value = match.days === 365 ? 'Anual (365d)' : match.days === 180 ? 'Semestral (180d)' : match.days === 90 ? 'Trimestral (90d)' : 'Mensal (30d)';
+                    }
+                    if (dueInput) {
+                        dueInput.value = addDaysToDateIso(purchaseInput?.value, match.days);
+                    }
+                }
+            });
+        }
+        if (categoryInput) {
+            categoryInput.setAttribute('list', 'plan-period-datalist');
+            categoryInput.addEventListener('change', () => {
+                const days = parseDaysFromCategoryText(categoryInput.value);
+                if (days && dueInput) {
+                    dueInput.value = addDaysToDateIso(purchaseInput?.value, days);
+                }
+            });
+        }
+    }
+
     // --- Initialization ---
     initApp();
 
@@ -161,6 +259,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Core UI Update (Loads from local database with localStorage fallback)
         loadAllData();
+        populatePlanCatalogDatalist();
         loadWhatsappStatus();
         setupWhatsappTab();
         setupRenewalModal();
@@ -737,6 +836,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert('O cliente precisa ter pelo menos 1 linha de conta/assinatura.');
             }
         });
+        attachCatalogAutoFill(
+            row.querySelector('.sub-streaming-input'),
+            row.querySelector('.sub-category-input'),
+            row.querySelector('.sub-value-input'),
+            row.querySelector('.sub-purchase-input'),
+            row.querySelector('.sub-due-input')
+        );
         custSubscriptionsList.appendChild(row);
         if (window.lucide) lucide.createIcons();
     }
@@ -1971,6 +2077,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 waSuggestionsTableList.appendChild(tr);
+                attachCatalogAutoFill(
+                    tr.querySelector('.wa-edit-service'),
+                    tr.querySelector('.wa-edit-category'),
+                    tr.querySelector('.wa-edit-value'),
+                    tr.querySelector('.wa-edit-purchase'),
+                    tr.querySelector('.wa-edit-due')
+                );
             });
         });
 
