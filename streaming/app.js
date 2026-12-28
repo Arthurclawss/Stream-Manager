@@ -107,7 +107,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const renewalCustomerInfo = document.getElementById('renewal-customer-info');
     const renewalInstanceSelect = document.getElementById('renewal-instance-select');
     const renewalTemplateSelect = document.getElementById('renewal-template-select');
-    const renewalPixKey = document.getElementById('renewal-pix-key');
+    const renewalPixPreview = document.getElementById('renewal-pix-preview');
     const renewalMessageText = document.getElementById('renewal-message-text');
     const btnConfirmSendRenewal = document.getElementById('btn-confirm-send-renewal');
     const btnRenewalWaFallback = document.getElementById('btn-renewal-wa-fallback');
@@ -158,8 +158,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const finTableList = document.getElementById('fin-table-list');
     const finEmptyState = document.getElementById('fin-empty-state');
     const finChartCanvas = document.getElementById('fin-chart');
+    const settingsPixKey = document.getElementById('settings-pix-key');
+    const btnSavePixKey = document.getElementById('btn-save-pix-key');
     let financeTransactions = [];
     let finChartInstance = null;
+    let defaultPixKey = localStorage.getItem(`sm_pix_key_${username || 'default'}`) || '';
 
     const PLAN_CATALOG = [
         { name: 'Netflix Premium 4K (Tela)', price: 8.00, days: 30 },
@@ -1809,7 +1812,52 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Integrated Finance Tab & Auto-Recording ---
+    async function loadUserSettings() {
+        if (settingsPixKey) settingsPixKey.value = defaultPixKey;
+        try {
+            const res = await fetch('/api/settings', {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (data.pixKey !== undefined) {
+                    defaultPixKey = data.pixKey || '';
+                    localStorage.setItem(`sm_pix_key_${username || 'default'}`, defaultPixKey);
+                    if (settingsPixKey) settingsPixKey.value = defaultPixKey;
+                }
+            }
+        } catch {
+            // Keep localStorage fallback
+        }
+    }
+
     function setupFinanceTab() {
+        loadUserSettings();
+        if (btnSavePixKey && settingsPixKey) {
+            btnSavePixKey.addEventListener('click', async () => {
+                const newPix = settingsPixKey.value.trim();
+                defaultPixKey = newPix;
+                localStorage.setItem(`sm_pix_key_${username || 'default'}`, defaultPixKey);
+                try {
+                    btnSavePixKey.disabled = true;
+                    btnSavePixKey.textContent = 'Salvando...';
+                    await fetch('/api/settings', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${token}`
+                        },
+                        body: JSON.stringify({ pixKey: newPix })
+                    });
+                    alert(newPix ? 'Chave Pix padrão salva!' : 'Chave Pix removida.');
+                } catch {
+                    alert('Chave Pix salva localmente.');
+                } finally {
+                    btnSavePixKey.disabled = false;
+                    btnSavePixKey.textContent = 'Salvar Chave Pix';
+                }
+            });
+        }
         if (finDate) finDate.value = getLocalTodayDate();
         if (finSearch) finSearch.addEventListener('input', renderFinanceTab);
         if (finForm) {
@@ -2050,24 +2098,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function setupRenewalModal() {
         if (!btnConfirmSendRenewal) return;
-        const pixStorageKey = `sm_pix_key_${username || 'default'}`;
-
-        if (renewalPixKey) {
-            renewalPixKey.value = localStorage.getItem(pixStorageKey) || '';
-            renewalPixKey.addEventListener('input', () => {
-                localStorage.setItem(pixStorageKey, renewalPixKey.value.trim());
-                if (activeRenewalTarget && renewalTemplateSelect) {
-                    const msg = buildRenewalTemplateMessage(renewalTemplateSelect.value, activeRenewalTarget, renewalPixKey.value.trim());
-                    renewalMessageText.value = msg;
-                }
-            });
-        }
 
         if (renewalTemplateSelect) {
             renewalTemplateSelect.addEventListener('change', () => {
                 if (!activeRenewalTarget) return;
-                const pix = renewalPixKey ? renewalPixKey.value.trim() : '';
-                const msg = buildRenewalTemplateMessage(renewalTemplateSelect.value, activeRenewalTarget, pix);
+                const msg = buildRenewalTemplateMessage(renewalTemplateSelect.value, activeRenewalTarget, defaultPixKey);
                 renewalMessageText.value = msg;
             });
         }
@@ -2130,9 +2165,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const defaultTemplate = (daysLeft !== null && daysLeft < 0) ? 'expired' : 'reminder';
         if (renewalTemplateSelect) renewalTemplateSelect.value = defaultTemplate;
 
-        const pixKey = renewalPixKey ? renewalPixKey.value.trim() : '';
         activeRenewalTarget = { phone: cust.phone, name: cust.name, serviceLabel, planLabel, dueDate, planValue };
-        const defaultMsg = buildRenewalTemplateMessage(defaultTemplate, activeRenewalTarget, pixKey);
+        const defaultMsg = buildRenewalTemplateMessage(defaultTemplate, activeRenewalTarget, defaultPixKey);
+
+        if (renewalPixPreview) {
+            renewalPixPreview.textContent = defaultPixKey
+                ? `Chave Pix padrão ativa: ${defaultPixKey}`
+                : 'Dica: você pode salvar sua Chave Pix padrão na aba Controle Financeiro.';
+        }
 
         renewalCustomerInfo.textContent = `Para: ${cust.name} (+55 ${cust.phone})`;
         renewalMessageText.value = defaultMsg;

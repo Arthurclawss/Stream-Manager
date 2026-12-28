@@ -132,6 +132,13 @@ const WhatsappChatLabelSchema = new mongoose.Schema({
 WhatsappChatLabelSchema.index({ instanceName: 1, remoteJid: 1 }, { unique: true });
 const WhatsappChatLabel = mongoose.model('WhatsappChatLabel', WhatsappChatLabelSchema);
 
+const UserSettingsSchema = new mongoose.Schema({
+    userId: { type: String, required: true, unique: true },
+    pixKey: { type: String, default: '' },
+    updatedAt: { type: String, default: () => new Date().toISOString() }
+});
+const UserSettings = mongoose.model('UserSettings', UserSettingsSchema);
+
 // Cryptography Helpers
 function hashPassword(password, salt) {
     return crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex');
@@ -1473,6 +1480,30 @@ app.patch('/api/whatsapp/suggestions/:id', requireAuth, async (req, res) => {
     } catch (e) {
         console.error('WhatsApp suggestion update error:', e);
         res.status(500).json({ error: 'Erro ao atualizar sugestão.' });
+    }
+});
+
+// 9. User Settings (Default Pix Key)
+app.get('/api/settings', requireAuth, async (req, res) => {
+    try {
+        const doc = await UserSettings.findOne({ userId: req.userId });
+        res.json({ pixKey: doc ? doc.pixKey : '' });
+    } catch (e) {
+        res.status(500).json({ error: 'Erro ao carregar configurações.' });
+    }
+});
+
+app.post('/api/settings', requireAuth, async (req, res) => {
+    try {
+        const pixKey = String(req.body?.pixKey || '').trim();
+        await UserSettings.findOneAndUpdate(
+            { userId: req.userId },
+            { pixKey, updatedAt: new Date().toISOString() },
+            { upsert: true }
+        );
+        res.json({ success: true, pixKey });
+    } catch (e) {
+        res.status(500).json({ error: 'Erro ao salvar chave Pix.' });
     }
 });
 
