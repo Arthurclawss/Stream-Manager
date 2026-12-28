@@ -1708,7 +1708,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             renderWhatsappSuggestions(data.suggestions || []);
-            alert(`Sincronização concluída: ${data.chatsChecked || 0} conversas analisadas, ${data.added || 0} nova(s) sugestão(ões).`);
+            alert(`Sincronização concluída: ${data.chatsChecked || 0} conversas encontradas (${data.chatsWithMessages || 0} com mensagens lidas), ${data.added || 0} nova(s) sugestão(ões).`);
         } catch (e) {
             alert('Erro ao sincronizar conversas do WhatsApp.');
         } finally {

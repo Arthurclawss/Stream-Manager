@@ -620,7 +620,8 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
                 body: {
                     instanceName,
                     qrcode: true,
-                    integration: 'WHATSAPP-BAILEYS'
+                    integration: 'WHATSAPP-BAILEYS',
+                    syncFullHistory: true
                 }
             });
             qrCode = created?.qrcode?.base64 || created?.base64 || '';
@@ -631,6 +632,18 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
                 status = 'connected';
             }
         }
+
+        await evolutionRequest(`/settings/set/${instanceName}`, {
+            method: 'POST',
+            body: {
+                rejectCall: false,
+                groupsIgnore: true,
+                alwaysOnline: false,
+                readMessages: false,
+                readStatus: false,
+                syncFullHistory: true
+            }
+        }).catch(err => console.warn('Settings set warning:', err.message));
 
         if (webhookUrl) {
             const secret = process.env.EVOLUTION_WEBHOOK_SECRET || '';
@@ -779,27 +792,34 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const directChats = chats
             .filter(c => {
                 const jid = c.remoteJid || c.id || '';
-                return jid.endsWith('@s.whatsapp.net');
+                return (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast';
             })
             .slice(0, 15);
 
         let createdCount = 0;
+        let chatsWithMessages = 0;
 
         for (const chat of directChats) {
             const jid = chat.remoteJid || chat.id;
-            const phone = normalizePhone(jid);
+            const phone = normalizePhone(chat.phoneNumber || jid);
             const contactName = chat.pushName || chat.name || phone;
 
             const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
                 method: 'POST',
-                body: { where: { key: { remoteJid: jid } }, limit: 20 }
+                body: { where: { key: { remoteJid: jid } }, limit: 25 }
             }).catch(() => []);
 
             const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
             const messagesText = rawMsgs
                 .map(m => {
                     const who = m?.key?.fromMe ? 'Vendedor' : 'Cliente';
-                    const text = m?.message?.conversation || m?.message?.extendedTextMessage?.text || '';
+                    const msg = m?.message || {};
+                    const text = msg.conversation
+                        || msg.extendedTextMessage?.text
+                        || msg.imageMessage?.caption
+                        || msg.videoMessage?.caption
+                        || msg.documentMessage?.caption
+                        || '';
                     return text ? `${who}: ${text}` : '';
                 })
                 .filter(Boolean)
@@ -807,6 +827,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 .join('\n');
 
             if (!messagesText) continue;
+            chatsWithMessages++;
 
             const extracted = await extractSubscriptionsWithGemini(contactName, phone, messagesText);
             const subs = Array.isArray(extracted?.subscriptions) ? extracted.subscriptions : [];
@@ -842,7 +863,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         }
 
         const pending = await WhatsappSuggestion.find({ userId: req.userId, status: 'pending' }).sort({ createdAt: -1 });
-        res.json({ success: true, added: createdCount, chatsChecked: directChats.length, suggestions: pending });
+        res.json({ success: true, added: createdCount, chatsChecked: directChats.length, chatsWithMessages, suggestions: pending });
     } catch (e) {
         console.error('WhatsApp sync error:', e);
         res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao sincronizar conversas do WhatsApp.' });
