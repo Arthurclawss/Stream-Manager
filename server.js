@@ -823,11 +823,18 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         }).catch(() => []);
         const contactsList = Array.isArray(contactsRes) ? contactsRes : (contactsRes?.contacts || []);
         const contactNameByJid = new Map();
+        const savedNameByJid = new Map();
         const phoneByJid = new Map();
         contactsList.forEach(ct => {
             const cJid = ct.remoteJid || ct.id || '';
-            const cName = ct.pushName || ct.name || ct.verifiedName || '';
+            const savedName = (ct.name || '').trim();
+            const cName = savedName || ct.pushName || ct.verifiedName || '';
             const cRealPhone = normalizePhone(ct.phoneNumber || ct.remoteJidAlt || '');
+            if (cJid && savedName) {
+                savedNameByJid.set(cJid, savedName);
+                const cPhone = normalizePhone(cJid);
+                if (cPhone) savedNameByJid.set(cPhone, savedName);
+            }
             if (cJid && cName) {
                 contactNameByJid.set(cJid, cName);
                 const cPhone = normalizePhone(cJid);
@@ -882,8 +889,12 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const filteredChats = combinedChats.filter(c => {
             const jid = c.remoteJid || c.id || '';
             const phone = normalizePhone(c.phoneNumber || c.remoteJidAlt || phoneByJid.get(jid) || jid);
-            const hasSavedName = Boolean(c.name || c.pushName || contactNameByJid.get(jid) || contactNameByJid.get(phone));
-            if (savedOnly && !hasSavedName) {
+            const isSavedInAgenda = Boolean(
+                (c.name && !/^\d+$/.test(String(c.name).trim()))
+                || savedNameByJid.get(jid)
+                || savedNameByJid.get(phone)
+            );
+            if (savedOnly && !isSavedInAgenda) {
                 return false;
             }
             if (cleanLabelFilter) {
@@ -908,7 +919,13 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             const results = await Promise.all(chunk.map(async (chat) => {
                 const jid = chat.remoteJid || chat.id;
                 const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
-                const rawContactName = chat.pushName || chat.name || contactNameByJid.get(jid) || contactNameByJid.get(phone) || '';
+                const rawContactName = savedNameByJid.get(jid)
+                    || savedNameByJid.get(phone)
+                    || chat.name
+                    || chat.pushName
+                    || contactNameByJid.get(jid)
+                    || contactNameByJid.get(phone)
+                    || '';
                 const contactName = /^\d+$/.test(rawContactName.trim()) ? '' : rawContactName.trim();
                 const chatLabels = resolveChatLabels(chat);
 

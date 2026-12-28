@@ -1710,39 +1710,57 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function syncWhatsapp(instanceId, btnEl) {
+        let currentOffset = waSyncOffset;
+        let totalAdded = 0;
+        let totalChecked = 0;
+        let totalWithMsgs = 0;
+        let totalAvailable = 0;
+
         try {
-            if (btnEl) {
-                btnEl.disabled = true;
-                btnEl.textContent = 'Extraindo...';
+            while (true) {
+                if (btnEl) {
+                    btnEl.disabled = true;
+                    btnEl.textContent = totalAvailable > 0
+                        ? `Extraindo (${currentOffset}/${totalAvailable})...`
+                        : 'Extraindo...';
+                }
+
+                const res = await fetch('/api/whatsapp/sync', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify({
+                        instanceId,
+                        labelFilter: waLabelFilter ? waLabelFilter.value.trim() : '',
+                        savedOnly: waSavedOnly ? waSavedOnly.checked : false,
+                        offset: currentOffset
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    alert(data.error || 'Erro ao extrair clientes.');
+                    break;
+                }
+
+                totalAdded += (data.added || 0);
+                totalChecked += (data.chatsChecked || 0);
+                totalWithMsgs += (data.chatsWithMessages || 0);
+                totalAvailable = data.totalChats || totalChecked;
+
+                renderWhatsappSuggestions(data.suggestions || []);
+
+                if (!data.hasMore || !data.nextOffset || data.nextOffset <= currentOffset) {
+                    waSyncOffset = 0;
+                    if (btnWaResetOffset) btnWaResetOffset.classList.add('hidden');
+                    alert(`Extração concluída: ${totalChecked} de ${totalAvailable} contatos verificados (${totalWithMsgs} com mensagens/etiquetas), ${totalAdded} nova(s) sugestão(ões).`);
+                    break;
+                }
+
+                currentOffset = data.nextOffset;
+                waSyncOffset = currentOffset;
             }
-            const res = await fetch('/api/whatsapp/sync', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${token}`
-                },
-                body: JSON.stringify({
-                    instanceId,
-                    labelFilter: waLabelFilter ? waLabelFilter.value.trim() : '',
-                    savedOnly: waSavedOnly ? waSavedOnly.checked : false,
-                    offset: waSyncOffset
-                })
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                alert(data.error || 'Erro ao extrair clientes.');
-                return;
-            }
-            waSyncOffset = data.hasMore ? (data.nextOffset || 0) : 0;
-            if (btnWaResetOffset) {
-                if (waSyncOffset > 0) btnWaResetOffset.classList.remove('hidden');
-                else btnWaResetOffset.classList.add('hidden');
-            }
-            renderWhatsappSuggestions(data.suggestions || []);
-            const moreMsg = data.hasMore
-                ? ` (${data.nextOffset}/${data.totalChats} verificadas — clique novamente para analisar as próximas)`
-                : ` (${data.totalChats || data.chatsChecked || 0} no total)`;
-            alert(`Sincronização concluída: ${data.chatsChecked || 0} conversas verificadas (${data.chatsWithMessages || 0} com mensagens/etiquetas)${moreMsg}, ${data.added || 0} nova(s) sugestão(ões).`);
         } catch (e) {
             alert('Erro ao sincronizar conversas do WhatsApp.');
         } finally {
