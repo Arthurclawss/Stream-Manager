@@ -94,11 +94,16 @@ const Accounts = mongoose.model('Accounts', DataArraySchema);
 const Customers = mongoose.model('Customers', DataArraySchema);
 
 const WhatsappInstanceSchema = new mongoose.Schema({
-    userId: { type: String, required: true, unique: true },
-    instanceName: { type: String, required: true },
+    id: { type: String, required: true, unique: true },
+    userId: { type: String, required: true, index: true },
+    instanceName: { type: String, required: true, unique: true },
+    label: { type: String, default: 'WhatsApp Principal' },
+    role: { type: String, default: 'main' }, // main | sender
     status: { type: String, default: 'disconnected' }, // disconnected | connecting | connected
     phoneNumber: { type: String, default: '' },
     qrCode: { type: String, default: '' },
+    dailySentCount: { type: Number, default: 0 },
+    dailySentDate: { type: String, default: '' },
     updatedAt: { type: String, default: () => new Date().toISOString() }
 });
 const WhatsappInstance = mongoose.model('WhatsappInstance', WhatsappInstanceSchema);
@@ -531,41 +536,53 @@ async function extractSubscriptionsWithGemini(contactName, phone, messagesText) 
     return JSON.parse(rawJson);
 }
 
-// 1. Get WhatsApp connection status for current user
+async function refreshInstanceState(instance) {
+    if (!getEvolutionConfig().isConfigured || !instance?.instanceName) return instance;
+    try {
+        const stateRes = await evolutionRequest(`/instance/connectionState/${instance.instanceName}`);
+        const state = stateRes?.instance?.state || stateRes?.state;
+        const mapped = state === 'open' ? 'connected' : (state === 'connecting' ? 'connecting' : 'disconnected');
+        if (mapped !== instance.status) {
+            instance.status = mapped;
+            if (mapped === 'connected') instance.qrCode = '';
+            instance.updatedAt = new Date().toISOString();
+            await instance.save();
+        }
+    } catch {
+        // Keep stored status if instance isn't active on Evolution yet
+    }
+    return instance;
+}
+
+// 1. Get all WhatsApp instances & status for current user
 app.get('/api/whatsapp/status', requireAuth, async (req, res) => {
     try {
         const { isConfigured } = getEvolutionConfig();
-        let instance = await WhatsappInstance.findOne({ userId: req.userId });
-        if (!instance) {
-            return res.json({
-                configured: isConfigured,
-                status: 'disconnected',
-                phoneNumber: '',
-                qrCode: ''
-            });
-        }
-
-        if (isConfigured && instance.instanceName) {
-            try {
-                const stateRes = await evolutionRequest(`/instance/connectionState/${instance.instanceName}`);
-                const state = stateRes?.instance?.state || stateRes?.state;
-                const mapped = state === 'open' ? 'connected' : (state === 'connecting' ? 'connecting' : 'disconnected');
-                if (mapped !== instance.status) {
-                    instance.status = mapped;
-                    if (mapped === 'connected') instance.qrCode = '';
-                    instance.updatedAt = new Date().toISOString();
-                    await instance.save();
-                }
-            } catch {
-                // Keep stored status if instance isn't active on Evolution yet
+        const instances = await WhatsappInstance.find({ userId: req.userId }).sort({ createdAt: 1, updatedAt: -1 });
+        for (const inst of instances) {
+            if (!inst.id) {
+                inst.id = crypto.randomUUID();
+                await inst.save();
             }
+            await refreshInstanceState(inst);
         }
 
+        const primary = instances.find(i => i.status === 'connected') || instances[0];
         res.json({
             configured: isConfigured,
-            status: instance.status,
-            phoneNumber: instance.phoneNumber,
-            qrCode: instance.status === 'connected' ? '' : instance.qrCode
+            status: primary ? primary.status : 'disconnected',
+            phoneNumber: primary ? primary.phoneNumber : '',
+            qrCode: primary && primary.status !== 'connected' ? primary.qrCode : '',
+            instances: instances.map(i => ({
+                id: i.id,
+                instanceName: i.instanceName,
+                label: i.label || 'WhatsApp',
+                role: i.role || 'main',
+                status: i.status,
+                phoneNumber: i.phoneNumber || '',
+                qrCode: i.status === 'connected' ? '' : (i.qrCode || ''),
+                dailySentCount: i.dailySentDate === new Date().toISOString().slice(0, 10) ? (i.dailySentCount || 0) : 0
+            }))
         });
     } catch (e) {
         console.error('WhatsApp status error:', e);
@@ -573,10 +590,21 @@ app.get('/api/whatsapp/status', requireAuth, async (req, res) => {
     }
 });
 
-// 2. Create/Connect user's WhatsApp instance and return QR Code
+// 2. Create/Connect a WhatsApp instance for user (supports multiple instances per userId)
 app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
-    const instanceName = getInstanceNameForUser(req.userId);
+    const { instanceId, label, role } = req.body || {};
     try {
+        let instance = instanceId
+            ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId })
+            : null;
+
+        const existingCount = await WhatsappInstance.countDocuments({ userId: req.userId });
+        const instanceName = instance
+            ? instance.instanceName
+            : (existingCount === 0
+                ? getInstanceNameForUser(req.userId)
+                : `${getInstanceNameForUser(req.userId)}_${crypto.randomBytes(3).toString('hex')}`);
+
         const host = req.headers.host;
         const proto = req.headers['x-forwarded-proto'] || 'https';
         const webhookUrl = process.env.APP_BASE_URL
@@ -597,7 +625,6 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
             });
             qrCode = created?.qrcode?.base64 || created?.base64 || '';
         } catch (createErr) {
-            // If instance already exists, fetch a fresh QR code via connect endpoint
             const connected = await evolutionRequest(`/instance/connect/${instanceName}`);
             qrCode = connected?.base64 || connected?.qrcode?.base64 || '';
             if (connected?.instance?.state === 'open') {
@@ -619,11 +646,18 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
             }).catch(err => console.warn('Webhook set warning:', err.message));
         }
 
+        const resolvedId = instance?.id || crypto.randomUUID();
+        const resolvedLabel = String(label || instance?.label || (existingCount === 0 ? 'WhatsApp Principal' : `WhatsApp ${existingCount + 1}`)).trim();
+        const resolvedRole = role === 'sender' || role === 'main' ? role : (instance?.role || (existingCount === 0 ? 'main' : 'sender'));
+
         await WhatsappInstance.findOneAndUpdate(
-            { userId: req.userId },
+            { instanceName },
             {
+                id: resolvedId,
                 userId: req.userId,
                 instanceName,
+                label: resolvedLabel,
+                role: resolvedRole,
                 status,
                 qrCode,
                 updatedAt: new Date().toISOString()
@@ -631,28 +665,54 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
             { upsert: true }
         );
 
-        res.json({ success: true, status, qrCode, instanceName });
+        res.json({ success: true, id: resolvedId, status, qrCode, instanceName, label: resolvedLabel, role: resolvedRole });
     } catch (e) {
         console.error('WhatsApp connect error:', e);
         res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao iniciar conexão com WhatsApp.' });
     }
 });
 
-// 3. Disconnect user's WhatsApp instance
+// 3. Disconnect a user's WhatsApp instance
 app.post('/api/whatsapp/disconnect', requireAuth, async (req, res) => {
-    const instanceName = getInstanceNameForUser(req.userId);
+    const { instanceId } = req.body || {};
     try {
-        if (getEvolutionConfig().isConfigured) {
-            await evolutionRequest(`/instance/logout/${instanceName}`, { method: 'DELETE' }).catch(() => {});
+        const query = instanceId ? { id: instanceId, userId: req.userId } : { userId: req.userId };
+        const instance = await WhatsappInstance.findOne(query);
+        if (!instance) {
+            return res.json({ success: true, status: 'disconnected' });
         }
-        await WhatsappInstance.findOneAndUpdate(
-            { userId: req.userId },
-            { status: 'disconnected', qrCode: '', updatedAt: new Date().toISOString() }
-        );
-        res.json({ success: true, status: 'disconnected' });
+
+        if (getEvolutionConfig().isConfigured) {
+            await evolutionRequest(`/instance/logout/${instance.instanceName}`, { method: 'DELETE' }).catch(() => {});
+        }
+        instance.status = 'disconnected';
+        instance.qrCode = '';
+        instance.updatedAt = new Date().toISOString();
+        await instance.save();
+
+        res.json({ success: true, status: 'disconnected', id: instance.id });
     } catch (e) {
         console.error('WhatsApp disconnect error:', e);
         res.status(500).json({ error: 'Erro ao desconectar WhatsApp.' });
+    }
+});
+
+// 3b. Remove a WhatsApp instance from user's list
+app.delete('/api/whatsapp/instances/:id', requireAuth, async (req, res) => {
+    try {
+        const instance = await WhatsappInstance.findOne({ id: req.params.id, userId: req.userId });
+        if (!instance) {
+            return res.status(404).json({ error: 'Instância não encontrada.' });
+        }
+        if (getEvolutionConfig().isConfigured) {
+            await evolutionRequest(`/instance/logout/${instance.instanceName}`, { method: 'DELETE' }).catch(() => {});
+            await evolutionRequest(`/instance/delete/${instance.instanceName}`, { method: 'DELETE' }).catch(() => {});
+        }
+        await WhatsappInstance.deleteOne({ id: instance.id, userId: req.userId });
+        res.json({ success: true });
+    } catch (e) {
+        console.error('WhatsApp delete instance error:', e);
+        res.status(500).json({ error: 'Erro ao remover instância.' });
     }
 });
 
@@ -701,9 +761,14 @@ app.get('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
 // 6. Sync recent WhatsApp chats and extract customer contracts via Gemini
 app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
     try {
-        const instance = await WhatsappInstance.findOne({ userId: req.userId });
+        const { instanceId } = req.body || {};
+        const instance = instanceId
+            ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId })
+            : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'main' })
+                || await WhatsappInstance.findOne({ userId: req.userId, status: 'connected' }));
+
         if (!instance || instance.status !== 'connected') {
-            return res.status(400).json({ error: 'Conecte seu WhatsApp primeiro antes de sincronizar.' });
+            return res.status(400).json({ error: 'Conecte um WhatsApp primeiro antes de sincronizar.' });
         }
 
         const chatsRes = await evolutionRequest(`/chat/findChats/${instance.instanceName}`, {
@@ -777,10 +842,66 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         }
 
         const pending = await WhatsappSuggestion.find({ userId: req.userId, status: 'pending' }).sort({ createdAt: -1 });
-        res.json({ success: true, added: createdCount, suggestions: pending });
+        res.json({ success: true, added: createdCount, chatsChecked: directChats.length, suggestions: pending });
     } catch (e) {
         console.error('WhatsApp sync error:', e);
         res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao sincronizar conversas do WhatsApp.' });
+    }
+});
+
+// 8. Send a single renewal message manually via button click (with per-instance daily limit)
+app.post('/api/whatsapp/send-renewal', requireAuth, async (req, res) => {
+    const { phone, message, instanceId } = req.body || {};
+    const cleanPhone = String(phone || '').replace(/\D/g, '');
+    if (!cleanPhone || !message || !String(message).trim()) {
+        return res.status(400).json({ error: 'Telefone e mensagem são obrigatórios.' });
+    }
+
+    const formattedNumber = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
+
+    try {
+        const instance = instanceId
+            ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId, status: 'connected' })
+            : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'sender' })
+                || await WhatsappInstance.findOne({ userId: req.userId, status: 'connected' }));
+
+        if (!instance) {
+            return res.status(400).json({ error: 'Nenhum WhatsApp conectado disponível para envio.' });
+        }
+
+        const today = new Date().toISOString().slice(0, 10);
+        const dailyLimit = Number(process.env.WHATSAPP_DAILY_LIMIT || 50);
+        if (instance.dailySentDate !== today) {
+            instance.dailySentDate = today;
+            instance.dailySentCount = 0;
+        }
+        if (instance.dailySentCount >= dailyLimit) {
+            return res.status(429).json({
+                error: `Limite diário (${dailyLimit} msgs) atingido para "${instance.label}". Selecione outro WhatsApp conectado.`
+            });
+        }
+
+        await evolutionRequest(`/message/sendText/${instance.instanceName}`, {
+            method: 'POST',
+            body: {
+                number: formattedNumber,
+                text: String(message).trim()
+            }
+        });
+
+        instance.dailySentCount += 1;
+        instance.updatedAt = new Date().toISOString();
+        await instance.save();
+
+        res.json({
+            success: true,
+            sentVia: instance.label,
+            dailySentCount: instance.dailySentCount,
+            dailyLimit
+        });
+    } catch (e) {
+        console.error('WhatsApp send-renewal error:', e);
+        res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao enviar mensagem pelo WhatsApp.' });
     }
 });
 

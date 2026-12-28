@@ -69,24 +69,29 @@ document.addEventListener('DOMContentLoaded', () => {
     const custId = document.getElementById('customer-id');
     const custName = document.getElementById('customer-name');
     const custPhone = document.getElementById('customer-phone');
-    const custAccountLink = document.getElementById('customer-account-link');
-    const custStreamingService = document.getElementById('customer-streaming-service');
-    const custCategory = document.getElementById('customer-category');
-    const custPlanValue = document.getElementById('customer-plan-value');
-    const custStartDate = document.getElementById('customer-start-date');
-    const custDueDate = document.getElementById('customer-due-date');
+    const custSubscriptionsList = document.getElementById('customer-subscriptions-list');
+    const btnAddSubscription = document.getElementById('btn-add-subscription');
 
     // WhatsApp Sync DOM Elements
     const waStatusText = document.getElementById('wa-status-text');
+    const waNewLabel = document.getElementById('wa-new-label');
+    const waNewRole = document.getElementById('wa-new-role');
     const btnWaConnect = document.getElementById('btn-wa-connect');
-    const btnWaSync = document.getElementById('btn-wa-sync');
-    const btnWaDisconnect = document.getElementById('btn-wa-disconnect');
-    const waQrContainer = document.getElementById('wa-qr-container');
-    const waQrImage = document.getElementById('wa-qr-image');
+    const waInstancesList = document.getElementById('wa-instances-list');
     const waSuggestionsTableList = document.getElementById('wa-suggestions-table-list');
     const waSuggestionsEmpty = document.getElementById('wa-suggestions-empty');
     const waSuggestionsCount = document.getElementById('wa-suggestions-count');
+    let waInstances = [];
     let waPollTimer = null;
+
+    // Renewal Modal DOM Elements
+    const modalSendRenewal = document.getElementById('modal-send-renewal');
+    const renewalCustomerInfo = document.getElementById('renewal-customer-info');
+    const renewalInstanceSelect = document.getElementById('renewal-instance-select');
+    const renewalMessageText = document.getElementById('renewal-message-text');
+    const btnConfirmSendRenewal = document.getElementById('btn-confirm-send-renewal');
+    const btnRenewalWaFallback = document.getElementById('btn-renewal-wa-fallback');
+    let activeRenewalTarget = null;
 
     // Dashboard Stats
     const statActiveCount = document.getElementById('stat-active-count');
@@ -133,7 +138,6 @@ document.addEventListener('DOMContentLoaded', () => {
         // Populate forms date fields defaults
         accActivation.value = getLocalTodayDate();
         accExpiry.value = getExpiryDefaultDate();
-        custStartDate.value = getLocalTodayDate();
 
         // Platform dropdown listener to show "other" input
         accPlatform.addEventListener('change', handlePlatformChange);
@@ -149,7 +153,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Core UI Update (Loads from local database with localStorage fallback)
         loadAllData();
+        loadWhatsappStatus();
         setupWhatsappTab();
+        setupRenewalModal();
 
         // Lucide
         if (window.lucide) {
@@ -300,6 +306,114 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function getCustomerSubscriptions(cust) {
+        if (Array.isArray(cust.subscriptions) && cust.subscriptions.length > 0) {
+            return cust.subscriptions;
+        }
+        return [{
+            id: `${cust.id}_default`,
+            accountId: cust.accountId || '',
+            streamingService: cust.streamingService || '',
+            category: cust.category || '',
+            planValue: cust.planValue || 0,
+            purchaseDate: cust.purchaseDate || cust.startDate || '',
+            dueDate: cust.dueDate || ''
+        }];
+    }
+
+    function getExpiringClientAlerts() {
+        const alerts = [];
+        customers.forEach(cust => {
+            const subs = getCustomerSubscriptions(cust);
+            subs.forEach(sub => {
+                const acc = accounts.find(a => a.id == sub.accountId);
+                const dueDate = sub.dueDate || (acc ? acc.expiryDate : '');
+                if (!dueDate) return;
+                const daysLeft = getDaysDifference(dueDate);
+                if (daysLeft <= 3 && daysLeft >= -14) {
+                    const service = sub.streamingService || (acc ? acc.platform : 'Streaming');
+                    alerts.push({ cust, sub, service, dueDate, daysLeft });
+                }
+            });
+        });
+        alerts.sort((a, b) => a.daysLeft - b.daysLeft);
+        return alerts;
+    }
+
+    function renderNotificationsUI() {
+        const expAlerts = getExpiringClientAlerts();
+        const unreadCount = notifications.filter(n => !n.isRead).length + expAlerts.length;
+        if (notificationBadge) {
+            notificationBadge.style.display = unreadCount > 0 ? 'block' : 'none';
+        }
+
+        if (!notificationsList) return;
+        if (notifications.length === 0 && expAlerts.length === 0) {
+            notificationsList.innerHTML = `
+                <div style="padding: 24px; text-align: center; color: var(--text-muted); font-size: 0.8rem;">
+                    Nenhuma notificação ou vencimento próximo.
+                </div>
+            `;
+            return;
+        }
+
+        notificationsList.innerHTML = '';
+
+        expAlerts.forEach(alert => {
+            const label = alert.daysLeft < 0
+                ? `Venceu há ${Math.abs(alert.daysLeft)}d`
+                : (alert.daysLeft === 0 ? 'Vence HOJE' : `Vence em ${alert.daysLeft}d`);
+            const badgeColor = alert.daysLeft <= 0 ? '#ef4444' : '#f59e0b';
+
+            const item = document.createElement('div');
+            item.className = 'notification-item';
+            item.style.cssText = 'padding: 12px 16px; border-bottom: 1px solid var(--border-color); background-color: rgba(245, 158, 11, 0.06); display: flex; flex-direction: column; gap: 6px;';
+            item.innerHTML = `
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                    <span style="font-size: 0.8rem; font-weight: 700; color: var(--text-primary);">${alert.cust.name} — ${alert.service}</span>
+                    <span style="font-size: 0.72rem; font-weight: 700; color: ${badgeColor};">${label}</span>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                    <span style="font-size: 0.75rem; color: var(--text-secondary);">Vencimento: ${formatDateBR(alert.dueDate)}</span>
+                    ${alert.cust.phone ? `<button type="button" class="btn-notif-renew" style="font-size: 0.72rem; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); cursor: pointer;">Enviar Renovação</button>` : ''}
+                </div>
+            `;
+            const btnRenew = item.querySelector('.btn-notif-renew');
+            if (btnRenew) {
+                btnRenew.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    if (notificationsDropdown) notificationsDropdown.style.display = 'none';
+                    openRenewalModal(alert.cust, alert.sub);
+                });
+            }
+            notificationsList.appendChild(item);
+        });
+
+        notifications.forEach(n => {
+            const dateStr = new Date(n.createdAt).toLocaleDateString('pt-BR', {
+                hour: '2-digit',
+                minute: '2-digit'
+            });
+            const unreadBg = n.isRead ? 'transparent' : 'rgba(59, 130, 246, 0.05)';
+            const unreadDot = n.isRead ? '' : '<span style="width: 8px; height: 8px; background-color: var(--accent-primary); border-radius: 50%; display: inline-block;"></span>';
+            const div = document.createElement('div');
+            div.className = 'notification-item';
+            div.style.cssText = `padding: 12px 16px; border-bottom: 1px solid var(--border-color); background-color: ${unreadBg}; display: flex; flex-direction: column; gap: 4px;`;
+            div.innerHTML = `
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                    <span style="font-size: 0.8rem; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
+                        ${unreadDot} ${n.senderUsername}
+                    </span>
+                    <span style="font-size: 0.7rem; color: var(--text-muted);">${dateStr}</span>
+                </div>
+                <p style="margin: 0; font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4; word-break: break-word;">
+                    ${n.message}
+                </p>
+            `;
+            notificationsList.appendChild(div);
+        });
+    }
+
     async function loadNotifications() {
         try {
             const res = await fetch('/api/notifications', {
@@ -307,51 +421,10 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (!res.ok) throw new Error(await res.text());
             notifications = await res.json();
-            
-            // Update badge
-            const unreadCount = notifications.filter(n => !n.isRead).length;
-            if (notificationBadge) {
-                if (unreadCount > 0) {
-                    notificationBadge.style.display = 'block';
-                } else {
-                    notificationBadge.style.display = 'none';
-                }
-            }
-
-            // Render list
-            if (notificationsList) {
-                if (notifications.length === 0) {
-                    notificationsList.innerHTML = `
-                        <div style="padding: 24px; text-align: center; color: var(--text-muted); font-size: 0.8rem;">
-                            Nenhuma mensagem recebida.
-                        </div>
-                    `;
-                } else {
-                    notificationsList.innerHTML = notifications.map(n => {
-                        const dateStr = new Date(n.createdAt).toLocaleDateString('pt-BR', {
-                            hour: '2-digit',
-                            minute: '2-digit'
-                        });
-                        const unreadBg = n.isRead ? 'transparent' : 'rgba(59, 130, 246, 0.05)';
-                        const unreadDot = n.isRead ? '' : '<span style="width: 8px; height: 8px; background-color: var(--accent-primary); border-radius: 50%; display: inline-block;"></span>';
-                        return `
-                            <div class="notification-item" style="padding: 12px 16px; border-bottom: 1px solid var(--border-color); background-color: ${unreadBg}; display: flex; flex-direction: column; gap: 4px; transition: background-color 0.2s;">
-                                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-                                    <span style="font-size: 0.8rem; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
-                                        ${unreadDot} ${n.senderUsername}
-                                    </span>
-                                    <span style="font-size: 0.7rem; color: var(--text-muted);">${dateStr}</span>
-                                </div>
-                                <p style="margin: 0; font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4; word-break: break-word;">
-                                    ${n.message}
-                                </p>
-                            </div>
-                        `;
-                    }).join('');
-                }
-            }
+            renderNotificationsUI();
         } catch (err) {
             console.error("Erro ao carregar notificações:", err);
+            renderNotificationsUI();
         }
     }
 
@@ -526,10 +599,31 @@ document.addEventListener('DOMContentLoaded', () => {
             formCustomer.reset();
             custId.value = '';
             document.getElementById('modal-customer-title').textContent = 'Cadastrar Novo Cliente';
-            custStartDate.value = getLocalTodayDate();
-            populateAccountsDropdown();
+            renderCustomerSubscriptionsEditor([{
+                id: `sub_${Date.now()}`,
+                accountId: '',
+                streamingService: '',
+                category: '',
+                planValue: '',
+                purchaseDate: getLocalTodayDate(),
+                dueDate: getExpiryDefaultDate()
+            }]);
             modalCustomer.classList.add('active');
         });
+
+        if (btnAddSubscription) {
+            btnAddSubscription.addEventListener('click', () => {
+                appendSubscriptionRow({
+                    id: `sub_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+                    accountId: '',
+                    streamingService: '',
+                    category: '',
+                    planValue: '',
+                    purchaseDate: getLocalTodayDate(),
+                    dueDate: getExpiryDefaultDate()
+                });
+            });
+        }
 
         // Close Modals
         btnCloseModals.forEach(btn => {
@@ -537,11 +631,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 e.preventDefault();
                 modalAccount.classList.remove('active');
                 modalCustomer.classList.remove('active');
+                if (modalSendRenewal) modalSendRenewal.classList.remove('active');
             });
         });
 
         // Close on overlay click
-        [modalAccount, modalCustomer].forEach(modal => {
+        [modalAccount, modalCustomer, modalSendRenewal].filter(Boolean).forEach(modal => {
             modal.addEventListener('click', (e) => {
                 if (e.target === modal) {
                     modal.classList.remove('active');
@@ -581,30 +676,67 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Populate Account select dropdown in Customer Modal
-    function populateAccountsDropdown(selectedAccId = '') {
-        custAccountLink.innerHTML = '<option value="">-- Nenhuma conta vinculada (Sem assinatura) --</option>';
-        
-        // Filter accounts that are either:
-        // 1. Not linked to any customer
-        // 2. OR is the account currently linked to this customer (when editing)
+    // Build options HTML for accounts dropdown (1 account can be linked to multiple customers)
+    function buildAccountOptionsHTML(selectedAccId = '') {
+        let html = '<option value="">-- Nenhuma conta vinculada --</option>';
         accounts.forEach(acc => {
-            const linkedCust = customers.find(c => c.accountId == acc.id);
-            const isAvailable = !linkedCust || acc.id == selectedAccId;
-            
-            if (isAvailable) {
+            const status = getAccountStatus(acc);
+            if (status !== 'expired' || acc.id == selectedAccId) {
                 const daysLeft = getDaysDifference(acc.expiryDate);
                 const statusStr = daysLeft < 0 ? 'VENCIDA' : `${daysLeft}d restantes`;
-                
-                const option = document.createElement('option');
-                option.value = acc.id;
-                option.textContent = `${acc.platform} - ${acc.email} (${acc.plan} | ${statusStr})`;
-                if (acc.id == selectedAccId) {
-                    option.selected = true;
-                }
-                custAccountLink.appendChild(option);
+                const selected = acc.id == selectedAccId ? 'selected' : '';
+                html += `<option value="${acc.id}" ${selected}>${acc.platform} - ${acc.email} (${acc.plan} | ${statusStr})</option>`;
             }
         });
+        return html;
+    }
+
+    function appendSubscriptionRow(sub) {
+        if (!custSubscriptionsList) return;
+        const row = document.createElement('div');
+        row.className = 'subscription-editor-row';
+        row.dataset.subId = sub.id || `sub_${Date.now()}`;
+        row.style.cssText = 'padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); display: flex; flex-direction: column; gap: 0.5rem;';
+        row.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+                <select class="sub-account-select" style="flex: 1;">
+                    ${buildAccountOptionsHTML(sub.accountId)}
+                </select>
+                <button type="button" class="btn-remove-sub btn-table-action" title="Remover conta" style="color: #ef4444;">
+                    <i data-lucide="trash-2"></i>
+                </button>
+            </div>
+            <div class="form-row" style="gap: 0.5rem;">
+                <input type="text" class="sub-streaming-input" placeholder="Streaming (Ex: Netflix)" value="${(sub.streamingService || '').replace(/"/g, '&quot;')}" style="flex: 1;">
+                <input type="text" class="sub-category-input" placeholder="Categoria (Ex: Mensal)" value="${(sub.category || '').replace(/"/g, '&quot;')}" style="flex: 1;">
+                <input type="number" step="0.01" min="0" class="sub-value-input" placeholder="Valor (R$)" value="${sub.planValue || ''}" style="width: 95px;">
+            </div>
+            <div class="form-row" style="gap: 0.5rem;">
+                <div style="flex: 1;">
+                    <small style="color: var(--text-muted); font-size: 0.72rem;">Compra</small>
+                    <input type="date" class="sub-purchase-input" value="${sub.purchaseDate || ''}" style="width: 100%;">
+                </div>
+                <div style="flex: 1;">
+                    <small style="color: var(--text-muted); font-size: 0.72rem;">Vencimento Contrato</small>
+                    <input type="date" class="sub-due-input" value="${sub.dueDate || ''}" style="width: 100%;">
+                </div>
+            </div>
+        `;
+        row.querySelector('.btn-remove-sub').addEventListener('click', () => {
+            if (custSubscriptionsList.querySelectorAll('.subscription-editor-row').length > 1) {
+                row.remove();
+            } else {
+                alert('O cliente precisa ter pelo menos 1 linha de conta/assinatura.');
+            }
+        });
+        custSubscriptionsList.appendChild(row);
+        if (window.lucide) lucide.createIcons();
+    }
+
+    function renderCustomerSubscriptionsEditor(subs) {
+        if (!custSubscriptionsList) return;
+        custSubscriptionsList.innerHTML = '';
+        subs.forEach(s => appendSubscriptionRow(s));
     }
 
     // --- Submit Handlers ---
@@ -657,6 +789,7 @@ document.addEventListener('DOMContentLoaded', () => {
         saveAccounts();
         modalAccount.classList.remove('active');
         updateUI();
+        renderNotificationsUI();
     }
 
     function handleCustomerSubmit(e) {
@@ -664,44 +797,56 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const nameVal = custName.value.trim();
         const phoneVal = custPhone.value.trim().replace(/\D/g, ''); // Keep only numbers
-        const accountIdVal = custAccountLink.value;
-        const streamingServiceVal = custStreamingService ? custStreamingService.value.trim() : '';
-        const categoryVal = custCategory ? custCategory.value.trim() : '';
-        const planValueVal = custPlanValue && custPlanValue.value !== '' ? parseFloat(custPlanValue.value) : 0;
-        const purchaseDateVal = custStartDate.value;
-        const dueDateVal = custDueDate ? custDueDate.value : '';
         const idVal = custId.value;
 
+        const rows = custSubscriptionsList
+            ? Array.from(custSubscriptionsList.querySelectorAll('.subscription-editor-row'))
+            : [];
+        const subscriptions = rows.map(row => {
+            const accountIdRaw = row.querySelector('.sub-account-select').value;
+            return {
+                id: row.dataset.subId || `sub_${Date.now()}`,
+                accountId: accountIdRaw ? parseInt(accountIdRaw) : '',
+                streamingService: row.querySelector('.sub-streaming-input').value.trim(),
+                category: row.querySelector('.sub-category-input').value.trim(),
+                planValue: parseFloat(row.querySelector('.sub-value-input').value) || 0,
+                purchaseDate: row.querySelector('.sub-purchase-input').value,
+                dueDate: row.querySelector('.sub-due-input').value
+            };
+        });
+
+        const firstSub = subscriptions[0] || {};
+
         if (idVal) {
-            // Edit mode
             const index = customers.findIndex(c => c.id == idVal);
             if (index !== -1) {
                 customers[index] = {
                     ...customers[index],
                     name: nameVal,
                     phone: phoneVal,
-                    accountId: accountIdVal ? parseInt(accountIdVal) : '',
-                    streamingService: streamingServiceVal,
-                    category: categoryVal,
-                    planValue: planValueVal,
-                    purchaseDate: purchaseDateVal,
-                    startDate: purchaseDateVal,
-                    dueDate: dueDateVal
+                    accountId: firstSub.accountId || '',
+                    streamingService: firstSub.streamingService || '',
+                    category: firstSub.category || '',
+                    planValue: firstSub.planValue || 0,
+                    purchaseDate: firstSub.purchaseDate || '',
+                    startDate: firstSub.purchaseDate || '',
+                    dueDate: firstSub.dueDate || '',
+                    subscriptions
                 };
             }
         } else {
-            // Add mode
             const newCust = {
                 id: Date.now(),
                 name: nameVal,
                 phone: phoneVal,
-                accountId: accountIdVal ? parseInt(accountIdVal) : '',
-                streamingService: streamingServiceVal,
-                category: categoryVal,
-                planValue: planValueVal,
-                purchaseDate: purchaseDateVal,
-                startDate: purchaseDateVal,
-                dueDate: dueDateVal
+                accountId: firstSub.accountId || '',
+                streamingService: firstSub.streamingService || '',
+                category: firstSub.category || '',
+                planValue: firstSub.planValue || 0,
+                purchaseDate: firstSub.purchaseDate || '',
+                startDate: firstSub.purchaseDate || '',
+                dueDate: firstSub.dueDate || '',
+                subscriptions
             };
             customers.push(newCust);
         }
@@ -709,6 +854,7 @@ document.addEventListener('DOMContentLoaded', () => {
         saveCustomers();
         modalCustomer.classList.remove('active');
         updateUI();
+        renderNotificationsUI();
     }
 
     // --- Edit Mode Activators ---
@@ -743,13 +889,7 @@ document.addEventListener('DOMContentLoaded', () => {
         custId.value = cust.id;
         custName.value = cust.name;
         custPhone.value = cust.phone;
-        custStartDate.value = cust.purchaseDate || cust.startDate || '';
-        if (custStreamingService) custStreamingService.value = cust.streamingService || '';
-        if (custCategory) custCategory.value = cust.category || '';
-        if (custPlanValue) custPlanValue.value = cust.planValue || '';
-        if (custDueDate) custDueDate.value = cust.dueDate || '';
-
-        populateAccountsDropdown(cust.accountId);
+        renderCustomerSubscriptionsEditor(getCustomerSubscriptions(cust));
 
         document.getElementById('modal-customer-title').textContent = 'Editar Cliente';
         modalCustomer.classList.add('active');
@@ -794,12 +934,14 @@ document.addEventListener('DOMContentLoaded', () => {
         accounts = accounts.filter(a => a.id != id);
         saveAccounts();
         updateUI();
+        renderNotificationsUI();
     }
 
     function executeDeleteCustomer(id) {
         customers = customers.filter(c => c.id != id);
         saveCustomers();
         updateUI();
+        renderNotificationsUI();
     }
 
     // --- Local Server and LocalStorage persistence ---
@@ -902,6 +1044,7 @@ document.addEventListener('DOMContentLoaded', () => {
             customers = JSON.parse(localStorage.getItem('streaming_customers')) || [];
         }
         updateUI();
+        renderNotificationsUI();
     }
 
     // --- UI Update Coordination ---
@@ -1048,8 +1191,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         filtered.forEach(acc => {
             const status = getAccountStatus(acc);
-            const client = customers.find(c => c.accountId == acc.id);
-            const clientName = client ? client.name : '<span style="color: var(--status-active); font-weight: 600;">Disponível</span>';
+            const linkedClients = customers.filter(c =>
+                getCustomerSubscriptions(c).some(s => s.accountId == acc.id)
+            );
+            const clientName = linkedClients.length > 0
+                ? linkedClients.map(c => c.name).join(', ')
+                : '<span style="color: var(--status-active); font-weight: 600;">Disponível</span>';
 
             const tr = document.createElement('tr');
             tr.setAttribute('data-id', acc.id);
@@ -1156,75 +1303,88 @@ document.addEventListener('DOMContentLoaded', () => {
         customersEmptyState.classList.add('hidden');
 
         filtered.forEach(cust => {
-            const acc = accounts.find(a => a.id == cust.accountId);
-            const serviceLabel = cust.streamingService || (acc ? acc.platform : '');
-            const contractDueDate = cust.dueDate || (acc ? acc.expiryDate : '');
-            const purchaseDate = cust.purchaseDate || cust.startDate || '';
+            const subs = getCustomerSubscriptions(cust);
 
-            let accInfo = '<span style="color: var(--text-muted);">Nenhuma conta vinculada</span>';
-            if (acc) {
-                const status = getAccountStatus(acc);
-                const daysLeft = getDaysDifference(acc.expiryDate);
-                const statusStr = status === 'expired' ? 'CONTA VENCIDA' : `Conta: ${daysLeft}d`;
+            const accInfoParts = [];
+            const catParts = [];
+            const dateParts = [];
+            const renewButtons = [];
 
-                accInfo = `
-                    <div style="font-weight: 500;">
-                        <span class="platform-icon ${getPlatformBgClass(acc.platform)}" style="display:inline-flex; width:1.1rem; height:1.1rem; font-size:0.6rem; vertical-align:middle; margin-right:0.25rem;">${acc.platform[0]}</span>
-                        ${serviceLabel || acc.platform}
-                    </div>
-                    <div style="font-size: 0.75rem; color: var(--text-secondary);">${acc.email} (${statusStr})</div>
-                `;
-            } else if (serviceLabel) {
-                accInfo = `
-                    <div style="font-weight: 500;">
-                        <span class="platform-icon ${getPlatformBgClass(serviceLabel)}" style="display:inline-flex; width:1.1rem; height:1.1rem; font-size:0.6rem; vertical-align:middle; margin-right:0.25rem;">${serviceLabel[0]}</span>
-                        ${serviceLabel}
-                    </div>
-                    <div style="font-size: 0.75rem; color: var(--text-muted);">Sem conta-mãe vinculada</div>
-                `;
-            }
+            subs.forEach((sub, idx) => {
+                const acc = accounts.find(a => a.id == sub.accountId);
+                const serviceLabel = sub.streamingService || (acc ? acc.platform : '');
+                const contractDueDate = sub.dueDate || (acc ? acc.expiryDate : '');
+                const purchaseDate = sub.purchaseDate || cust.purchaseDate || cust.startDate || '';
 
-            let waButtonHTML = '';
-            if (cust.phone && (serviceLabel || acc)) {
-                const planLabel = cust.category || (acc ? acc.plan : 'assinatura');
-                const daysLeftContract = contractDueDate ? getDaysDifference(contractDueDate) : null;
-                let message = `Olá, ${cust.name}! Passando para lembrar que sua assinatura de ${serviceLabel} (${planLabel}) vence em ${formatDateBR(contractDueDate)}. `;
-                if (daysLeftContract !== null && daysLeftContract < 0) {
-                    message = `Olá, ${cust.name}! Sua assinatura de ${serviceLabel} (${planLabel}) venceu em ${formatDateBR(contractDueDate)}. `;
+                if (acc) {
+                    const status = getAccountStatus(acc);
+                    const daysLeft = getDaysDifference(acc.expiryDate);
+                    const statusStr = status === 'expired' ? 'CONTA VENCIDA' : `Conta: ${daysLeft}d`;
+                    accInfoParts.push(`
+                        <div style="margin-bottom: ${idx < subs.length - 1 ? '6px' : '0'};">
+                            <div style="font-weight: 500;">
+                                <span class="platform-icon ${getPlatformBgClass(acc.platform)}" style="display:inline-flex; width:1.1rem; height:1.1rem; font-size:0.6rem; vertical-align:middle; margin-right:0.25rem;">${acc.platform[0]}</span>
+                                ${serviceLabel || acc.platform}
+                            </div>
+                            <div style="font-size: 0.75rem; color: var(--text-secondary);">${acc.email} (${statusStr})</div>
+                        </div>
+                    `);
+                } else if (serviceLabel) {
+                    accInfoParts.push(`
+                        <div style="margin-bottom: ${idx < subs.length - 1 ? '6px' : '0'};">
+                            <div style="font-weight: 500;">
+                                <span class="platform-icon ${getPlatformBgClass(serviceLabel)}" style="display:inline-flex; width:1.1rem; height:1.1rem; font-size:0.6rem; vertical-align:middle; margin-right:0.25rem;">${serviceLabel[0]}</span>
+                                ${serviceLabel}
+                            </div>
+                            <div style="font-size: 0.75rem; color: var(--text-muted);">Sem conta-mãe vinculada</div>
+                        </div>
+                    `);
+                } else {
+                    accInfoParts.push('<span style="color: var(--text-muted);">Nenhuma conta vinculada</span>');
                 }
-                message += `Gostaria de realizar a renovação para continuar assistindo?`;
 
-                const waLink = `https://wa.me/55${cust.phone}?text=${encodeURIComponent(message)}`;
-                waButtonHTML = `
-                    <a href="${waLink}" target="_blank" class="btn-table-action btn-table-action-whatsapp" title="Enviar lembrete de vencimento no WhatsApp">
+                const categoryText = sub.category ? sub.category : '—';
+                const valueText = sub.planValue ? `R$ ${Number(sub.planValue).toFixed(2).replace('.', ',')}` : '';
+                catParts.push(`
+                    <div style="margin-bottom: ${idx < subs.length - 1 ? '6px' : '0'};">
+                        <div>${categoryText}</div>
+                        ${valueText ? `<div style="font-size: 0.78rem; color: var(--text-secondary);">${valueText}</div>` : ''}
+                    </div>
+                `);
+
+                const contractDaysLeft = contractDueDate ? getDaysDifference(contractDueDate) : null;
+                const dueBadgeColor = contractDaysLeft !== null && contractDaysLeft < 0
+                    ? 'var(--danger, #ef4444)'
+                    : (contractDaysLeft !== null && contractDaysLeft <= 3 ? '#f59e0b' : 'var(--text-primary)');
+                dateParts.push(`
+                    <div style="margin-bottom: ${idx < subs.length - 1 ? '6px' : '0'};">
+                        <div style="font-size: 0.78rem; color: var(--text-secondary);">Compra: ${purchaseDate ? formatDateBR(purchaseDate) : '—'}</div>
+                        <div style="font-weight: 600; color: ${dueBadgeColor};">Vence: ${contractDueDate ? formatDateBR(contractDueDate) : '—'}</div>
+                    </div>
+                `);
+
+                if (cust.phone && (serviceLabel || acc)) {
+                    renewButtons.push({ sub, label: serviceLabel || acc.platform });
+                }
+            });
+
+            const waButtonHTML = renewButtons.length > 0
+                ? `<button type="button" class="btn-table-action btn-table-action-whatsapp btn-open-renewal" title="Enviar mensagem pronta de renovação">
                         <i data-lucide="message-circle"></i>
-                    </a>
-                `;
-            }
+                   </button>`
+                : '';
 
             const tr = document.createElement('tr');
             tr.setAttribute('data-id', cust.id);
 
             const phoneFormatted = cust.phone ? `(${cust.phone.substring(0,2)}) ${cust.phone.substring(2,7)}-${cust.phone.substring(7)}` : '<span style="color: var(--text-muted);">Não informado</span>';
-            const categoryText = cust.category ? cust.category : '<span style="color: var(--text-muted);">—</span>';
-            const valueText = cust.planValue ? `R$ ${Number(cust.planValue).toFixed(2).replace('.', ',')}` : '';
-            const contractDaysLeft = contractDueDate ? getDaysDifference(contractDueDate) : null;
-            const dueBadgeColor = contractDaysLeft !== null && contractDaysLeft < 0
-                ? 'var(--danger, #ef4444)'
-                : (contractDaysLeft !== null && contractDaysLeft <= 3 ? '#f59e0b' : 'var(--text-primary)');
 
             tr.innerHTML = `
                 <td><span style="font-weight:600;">${cust.name}</span></td>
                 <td>${phoneFormatted}</td>
-                <td>${accInfo}</td>
-                <td>
-                    <div>${categoryText}</div>
-                    ${valueText ? `<div style="font-size: 0.78rem; color: var(--text-secondary);">${valueText}</div>` : ''}
-                </td>
-                <td>
-                    <div style="font-size: 0.78rem; color: var(--text-secondary);">Compra: ${purchaseDate ? formatDateBR(purchaseDate) : '—'}</div>
-                    <div style="font-weight: 600; color: ${dueBadgeColor};">Vence: ${contractDueDate ? formatDateBR(contractDueDate) : '—'}</div>
-                </td>
+                <td>${accInfoParts.join('')}</td>
+                <td>${catParts.join('')}</td>
+                <td>${dateParts.join('')}</td>
                 <td class="cell-actions-target">
                     <div class="table-actions">
                         ${waButtonHTML}
@@ -1237,6 +1397,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>
                 </td>
             `;
+
+            const btnRenewal = tr.querySelector('.btn-open-renewal');
+            if (btnRenewal && renewButtons.length > 0) {
+                btnRenewal.addEventListener('click', () => openRenewalModal(cust, renewButtons[0].sub));
+            }
 
             // Actions setup
             tr.querySelector('.btn-table-action-edit').addEventListener('click', () => startEditCustomer(cust));
@@ -1285,53 +1450,169 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // --- WhatsApp Sync Integration ---
-    function setupWhatsappTab() {
-        if (!btnWaConnect) return;
-        btnWaConnect.addEventListener('click', connectWhatsapp);
-        btnWaDisconnect.addEventListener('click', disconnectWhatsapp);
-        btnWaSync.addEventListener('click', syncWhatsapp);
+    // --- Renewal Message Modal (Manual Button Send) ---
+    function setupRenewalModal() {
+        if (!btnConfirmSendRenewal) return;
+        btnConfirmSendRenewal.addEventListener('click', async () => {
+            if (!activeRenewalTarget) return;
+            const message = renewalMessageText.value.trim();
+            const instanceId = renewalInstanceSelect.value;
+            if (!message) {
+                alert('Digite a mensagem antes de enviar.');
+                return;
+            }
+            if (!instanceId) {
+                alert('Nenhum WhatsApp conectado no servidor. Use "Abrir no WhatsApp Web" ou conecte um número na aba WhatsApp Sync.');
+                return;
+            }
+
+            try {
+                btnConfirmSendRenewal.disabled = true;
+                btnConfirmSendRenewal.textContent = 'Enviando...';
+                const res = await fetch('/api/whatsapp/send-renewal', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify({
+                        phone: activeRenewalTarget.phone,
+                        message,
+                        instanceId
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    alert(data.error || 'Erro ao enviar mensagem.');
+                    return;
+                }
+                alert(`Mensagem enviada via "${data.sentVia}" (${data.dailySentCount}/${data.dailyLimit} hoje).`);
+                modalSendRenewal.classList.remove('active');
+                loadWhatsappStatus();
+            } catch (e) {
+                alert('Erro de rede ao enviar mensagem.');
+            } finally {
+                btnConfirmSendRenewal.disabled = false;
+                btnConfirmSendRenewal.innerHTML = '<i data-lucide="send"></i> Enviar Mensagem';
+                if (window.lucide) lucide.createIcons();
+            }
+        });
     }
 
-    function updateWhatsappUiState(data) {
-        if (!waStatusText) return;
-        const status = data?.status || 'disconnected';
+    function openRenewalModal(cust, sub) {
+        if (!modalSendRenewal) return;
+        const acc = accounts.find(a => a.id == sub.accountId);
+        const serviceLabel = sub.streamingService || (acc ? acc.platform : 'Streaming');
+        const planLabel = sub.category || (acc ? acc.plan : 'assinatura');
+        const dueDate = sub.dueDate || (acc ? acc.expiryDate : '');
+        const daysLeft = dueDate ? getDaysDifference(dueDate) : null;
 
-        if (status === 'connected') {
-            waStatusText.textContent = 'Conectado e pronto para extrair conversas.';
-            waStatusText.style.color = '#22c55e';
-            btnWaConnect.classList.add('hidden');
-            btnWaSync.classList.remove('hidden');
-            btnWaDisconnect.classList.remove('hidden');
-            waQrContainer.classList.add('hidden');
-            if (waPollTimer) {
-                clearInterval(waPollTimer);
-                waPollTimer = null;
-            }
-        } else if (status === 'connecting') {
-            waStatusText.textContent = 'Aguardando leitura do QR Code...';
-            waStatusText.style.color = '#f59e0b';
-            btnWaConnect.classList.remove('hidden');
-            btnWaSync.classList.add('hidden');
-            btnWaDisconnect.classList.remove('hidden');
-            if (data?.qrCode) {
-                waQrImage.src = data.qrCode.startsWith('data:') ? data.qrCode : `data:image/png;base64,${data.qrCode}`;
-                waQrContainer.classList.remove('hidden');
-            }
-        } else {
-            waStatusText.textContent = data?.configured === false
-                ? 'Aguardando configuração de EVOLUTION_API_URL / EVOLUTION_API_KEY no servidor.'
-                : 'Desconectado. Clique em "Conectar WhatsApp" para gerar seu QR Code.';
-            waStatusText.style.color = 'var(--text-secondary)';
-            btnWaConnect.classList.remove('hidden');
-            btnWaSync.classList.add('hidden');
-            btnWaDisconnect.classList.add('hidden');
-            waQrContainer.classList.add('hidden');
-            if (waPollTimer) {
-                clearInterval(waPollTimer);
-                waPollTimer = null;
-            }
+        let defaultMsg = `Olá, ${cust.name}! Passando para lembrar que sua assinatura de ${serviceLabel} (${planLabel}) vence em ${dueDate ? formatDateBR(dueDate) : 'breve'}. `;
+        if (daysLeft !== null && daysLeft < 0) {
+            defaultMsg = `Olá, ${cust.name}! Sua assinatura de ${serviceLabel} (${planLabel}) venceu em ${formatDateBR(dueDate)}. `;
         }
+        defaultMsg += `Gostaria de realizar a renovação para continuar assistindo?`;
+
+        activeRenewalTarget = { phone: cust.phone, name: cust.name };
+        renewalCustomerInfo.textContent = `Para: ${cust.name} (+55 ${cust.phone})`;
+        renewalMessageText.value = defaultMsg;
+
+        const cleanPhone = String(cust.phone || '').replace(/\D/g, '');
+        const waNum = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
+        btnRenewalWaFallback.href = `https://wa.me/${waNum}?text=${encodeURIComponent(defaultMsg)}`;
+
+        const connected = waInstances.filter(i => i.status === 'connected');
+        renewalInstanceSelect.innerHTML = connected.length > 0
+            ? connected.map(i => `<option value="${i.id}">${i.label} (${i.dailySentCount || 0} envios hoje)</option>`).join('')
+            : '<option value="">-- Nenhum WhatsApp conectado no servidor --</option>';
+
+        modalSendRenewal.classList.add('active');
+    }
+
+    // --- WhatsApp Sync Integration (Multi-Instance per User) ---
+    function setupWhatsappTab() {
+        if (!btnWaConnect) return;
+        btnWaConnect.addEventListener('click', () => connectWhatsapp());
+    }
+
+    function renderWhatsappInstances(data) {
+        if (!waInstancesList) return;
+        waInstances = Array.isArray(data?.instances) ? data.instances : [];
+        const hasConnecting = waInstances.some(i => i.status === 'connecting');
+
+        if (!hasConnecting && waPollTimer) {
+            clearInterval(waPollTimer);
+            waPollTimer = null;
+        } else if (hasConnecting && !waPollTimer) {
+            waPollTimer = setInterval(loadWhatsappStatus, 4000);
+        }
+
+        if (data?.configured === false) {
+            waStatusText.textContent = 'Aguardando configuração de EVOLUTION_API_URL / EVOLUTION_API_KEY no servidor.';
+        } else if (waInstances.length === 0) {
+            waStatusText.textContent = 'Nenhum WhatsApp conectado ainda. Adicione seu Principal ou Auxiliar ao lado.';
+        } else {
+            const connectedCount = waInstances.filter(i => i.status === 'connected').length;
+            waStatusText.textContent = `${connectedCount} de ${waInstances.length} WhatsApp(s) conectado(s).`;
+        }
+
+        waInstancesList.innerHTML = '';
+        waInstances.forEach(inst => {
+            const card = document.createElement('div');
+            card.style.cssText = 'border: 1px solid var(--border-color); border-radius: 10px; padding: 1rem; background: var(--bg-primary); display: flex; flex-direction: column; gap: 0.75rem;';
+
+            const statusColor = inst.status === 'connected' ? '#22c55e' : (inst.status === 'connecting' ? '#f59e0b' : 'var(--text-muted)');
+            const statusLabel = inst.status === 'connected' ? 'Conectado' : (inst.status === 'connecting' ? 'Aguardando QR Code' : 'Desconectado');
+            const roleLabel = inst.role === 'sender' ? 'Auxiliar (Envio)' : 'Principal (Extrair + Envio)';
+
+            card.innerHTML = `
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem;">
+                    <div>
+                        <div style="font-weight: 700;">${inst.label}</div>
+                        <div style="font-size: 0.75rem; color: var(--text-secondary);">${roleLabel} • ${inst.dailySentCount || 0} envios hoje</div>
+                    </div>
+                    <span style="font-size: 0.75rem; font-weight: 600; color: ${statusColor};">${statusLabel}</span>
+                </div>
+                ${inst.status === 'connecting' && inst.qrCode ? `
+                    <div style="text-align: center; padding: 0.5rem; background: #fff; border-radius: 8px;">
+                        <img src="${inst.qrCode.startsWith('data:') ? inst.qrCode : `data:image/png;base64,${inst.qrCode}`}" alt="QR Code" style="max-width: 190px;">
+                    </div>
+                ` : ''}
+                <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+                    ${inst.status === 'connected' ? `
+                        <button type="button" class="btn btn-primary btn-inst-sync" style="padding: 0.4rem 0.75rem; font-size: 0.8rem;">
+                            <i data-lucide="refresh-cw"></i> Extrair Clientes
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-inst-disconnect" style="padding: 0.4rem 0.75rem; font-size: 0.8rem;">
+                            Desconectar
+                        </button>
+                    ` : `
+                        <button type="button" class="btn btn-primary btn-inst-reconnect" style="padding: 0.4rem 0.75rem; font-size: 0.8rem;">
+                            <i data-lucide="qr-code"></i> Gerar QR Code
+                        </button>
+                    `}
+                    <button type="button" class="btn btn-secondary btn-inst-delete" style="padding: 0.4rem 0.65rem; font-size: 0.8rem; color: #ef4444;">
+                        Remover
+                    </button>
+                </div>
+            `;
+
+            const btnSync = card.querySelector('.btn-inst-sync');
+            if (btnSync) btnSync.addEventListener('click', () => syncWhatsapp(inst.id, btnSync));
+
+            const btnDisc = card.querySelector('.btn-inst-disconnect');
+            if (btnDisc) btnDisc.addEventListener('click', () => disconnectWhatsapp(inst.id));
+
+            const btnReconn = card.querySelector('.btn-inst-reconnect');
+            if (btnReconn) btnReconn.addEventListener('click', () => connectWhatsapp(inst.id));
+
+            const btnDel = card.querySelector('.btn-inst-delete');
+            if (btnDel) btnDel.addEventListener('click', () => deleteWhatsappInstance(inst.id));
+
+            waInstancesList.appendChild(card);
+        });
+
+        if (window.lucide) lucide.createIcons();
     }
 
     async function loadWhatsappStatus() {
@@ -1341,28 +1622,36 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (res.status === 401) return handleLogout();
             const data = await res.json();
-            updateWhatsappUiState(data);
+            renderWhatsappInstances(data);
         } catch (e) {
             console.warn('Erro ao carregar status do WhatsApp:', e);
         }
     }
 
-    async function connectWhatsapp() {
+    async function connectWhatsapp(instanceId = null) {
         try {
             btnWaConnect.disabled = true;
+            const body = instanceId
+                ? { instanceId }
+                : {
+                    label: waNewLabel ? waNewLabel.value.trim() : '',
+                    role: waNewRole ? waNewRole.value : 'main'
+                };
             const res = await fetch('/api/whatsapp/connect', {
                 method: 'POST',
-                headers: { 'Authorization': `Bearer ${token}` }
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify(body)
             });
             const data = await res.json();
             if (!res.ok) {
                 alert(data.error || 'Erro ao conectar WhatsApp.');
                 return;
             }
-            updateWhatsappUiState(data);
-            if (data.status === 'connecting' && !waPollTimer) {
-                waPollTimer = setInterval(loadWhatsappStatus, 4000);
-            }
+            if (waNewLabel && !instanceId) waNewLabel.value = '';
+            await loadWhatsappStatus();
         } catch (e) {
             alert('Erro ao iniciar conexão com o WhatsApp.');
         } finally {
@@ -1370,25 +1659,48 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    async function disconnectWhatsapp() {
+    async function disconnectWhatsapp(instanceId) {
         try {
             await fetch('/api/whatsapp/disconnect', {
                 method: 'POST',
-                headers: { 'Authorization': `Bearer ${token}` }
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({ instanceId })
             });
-            updateWhatsappUiState({ status: 'disconnected', configured: true });
+            await loadWhatsappStatus();
         } catch (e) {
             alert('Erro ao desconectar WhatsApp.');
         }
     }
 
-    async function syncWhatsapp() {
+    async function deleteWhatsappInstance(instanceId) {
+        if (!confirm('Remover esta conexão de WhatsApp?')) return;
         try {
-            btnWaSync.disabled = true;
-            btnWaSync.textContent = 'Extraindo...';
+            await fetch(`/api/whatsapp/instances/${instanceId}`, {
+                method: 'DELETE',
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            await loadWhatsappStatus();
+        } catch (e) {
+            alert('Erro ao remover WhatsApp.');
+        }
+    }
+
+    async function syncWhatsapp(instanceId, btnEl) {
+        try {
+            if (btnEl) {
+                btnEl.disabled = true;
+                btnEl.textContent = 'Extraindo...';
+            }
             const res = await fetch('/api/whatsapp/sync', {
                 method: 'POST',
-                headers: { 'Authorization': `Bearer ${token}` }
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({ instanceId })
             });
             const data = await res.json();
             if (!res.ok) {
@@ -1396,12 +1708,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             renderWhatsappSuggestions(data.suggestions || []);
+            alert(`Sincronização concluída: ${data.chatsChecked || 0} conversas analisadas, ${data.added || 0} nova(s) sugestão(ões).`);
         } catch (e) {
             alert('Erro ao sincronizar conversas do WhatsApp.');
         } finally {
-            btnWaSync.disabled = false;
-            btnWaSync.innerHTML = '<i data-lucide="refresh-cw"></i> Extrair Clientes';
-            if (window.lucide) lucide.createIcons();
+            if (btnEl) {
+                btnEl.disabled = false;
+                btnEl.innerHTML = '<i data-lucide="refresh-cw"></i> Extrair Clientes';
+                if (window.lucide) lucide.createIcons();
+            }
         }
     }
 
@@ -1466,18 +1781,39 @@ document.addEventListener('DOMContentLoaded', () => {
                     status: 'approved'
                 };
 
-                customers.push({
-                    id: Date.now(),
-                    name: payload.name,
-                    phone: payload.phone,
+                const newSub = {
+                    id: `sub_${Date.now()}`,
                     accountId: '',
                     streamingService: payload.streamingService,
                     category: payload.category,
                     planValue: payload.planValue,
                     purchaseDate: payload.purchaseDate,
-                    startDate: payload.purchaseDate,
                     dueDate: payload.dueDate
-                });
+                };
+
+                const existingCust = payload.phone
+                    ? customers.find(c => String(c.phone || '').replace(/\D/g, '').endsWith(payload.phone.slice(-8)))
+                    : null;
+
+                if (existingCust) {
+                    const subs = getCustomerSubscriptions(existingCust);
+                    subs.push(newSub);
+                    existingCust.subscriptions = subs;
+                } else {
+                    customers.push({
+                        id: Date.now(),
+                        name: payload.name,
+                        phone: payload.phone,
+                        accountId: '',
+                        streamingService: payload.streamingService,
+                        category: payload.category,
+                        planValue: payload.planValue,
+                        purchaseDate: payload.purchaseDate,
+                        startDate: payload.purchaseDate,
+                        dueDate: payload.dueDate,
+                        subscriptions: [newSub]
+                    });
+                }
                 await saveCustomers();
 
                 await fetch(`/api/whatsapp/suggestions/${item.id}`, {
@@ -1491,6 +1827,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 tr.remove();
                 updateUI();
+                renderNotificationsUI();
                 loadWhatsappSuggestions();
             });
 
