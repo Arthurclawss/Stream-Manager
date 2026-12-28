@@ -1062,17 +1062,10 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         for (const item of preparedChats) {
             const { cleanName, resolvedPhone, chatLabels } = item;
-            if (chatLabels.length > 0) chatsWithLabels++;
+            if (chatLabels.length === 0) continue;
+            chatsWithLabels++;
 
-            const subs = chatLabels.length > 0
-                ? extractSubscriptionsFromLabels(chatLabels, todayIso)
-                : [{
-                    streamingService: '',
-                    category: 'Mensal (30d)',
-                    planValue: 0,
-                    purchaseDate: todayIso,
-                    dueDate: defaultDueIso
-                }];
+            const subs = extractSubscriptionsFromLabels(chatLabels, todayIso);
 
             for (const sub of subs) {
                 const exists = await WhatsappSuggestion.findOne({
