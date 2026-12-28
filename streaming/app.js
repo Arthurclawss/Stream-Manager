@@ -1034,12 +1034,40 @@ document.addEventListener('DOMContentLoaded', () => {
         renderNotificationsUI();
     }
 
+    function normalizePhoneForMatch(phone) {
+        let digits = String(phone || '').replace(/\D/g, '');
+        if (digits.startsWith('55') && digits.length >= 12) {
+            digits = digits.slice(2);
+        }
+        return digits;
+    }
+
+    function findCustomerByPhone(phone, excludeId = null) {
+        const target = normalizePhoneForMatch(phone);
+        if (!target) return null;
+        return customers.find(c => {
+            if (excludeId && c.id == excludeId) return false;
+            const cNorm = normalizePhoneForMatch(c.phone);
+            if (!cNorm) return false;
+            if (cNorm === target) return true;
+            return target.length >= 8 && cNorm.length >= 8 && cNorm.slice(-8) === target.slice(-8);
+        }) || null;
+    }
+
     function handleCustomerSubmit(e) {
         e.preventDefault();
 
         const nameVal = custName.value.trim();
         const phoneVal = custPhone.value.trim().replace(/\D/g, ''); // Keep only numbers
         const idVal = custId.value;
+
+        if (phoneVal) {
+            const duplicate = findCustomerByPhone(phoneVal, idVal || null);
+            if (duplicate) {
+                alert(`Já existe um cliente cadastrado com esse número (${duplicate.name}). Edite esse cliente para adicionar mais contas a ele.`);
+                return;
+            }
+        }
 
         const rows = custSubscriptionsList
             ? Array.from(custSubscriptionsList.querySelectorAll('.subscription-editor-row'))
@@ -2151,9 +2179,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             dueDate: p.dueDate
                         }));
 
-                        const existingCust = phoneVal
-                            ? customers.find(c => String(c.phone || '').replace(/\D/g, '').endsWith(phoneVal.slice(-8)))
-                            : null;
+                        const existingCust = findCustomerByPhone(phoneVal);
 
                         if (existingCust) {
                             const subs = getCustomerSubscriptions(existingCust);
@@ -2257,9 +2283,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     dueDate: payload.dueDate
                 };
 
-                const existingCust = payload.phone
-                    ? customers.find(c => String(c.phone || '').replace(/\D/g, '').endsWith(payload.phone.slice(-8)))
-                    : null;
+                const existingCust = findCustomerByPhone(payload.phone);
 
                 if (existingCust) {
                     const subs = getCustomerSubscriptions(existingCust);
