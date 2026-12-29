@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const crypto = require('crypto');
+const path = require('path');
 const mongoose = require('mongoose');
 
 const app = express();
@@ -1541,6 +1542,11 @@ app.post('/api/settings', requireAuth, async (req, res) => {
     } catch (e) {
         res.status(500).json({ error: 'Erro ao salvar chave Pix.' });
     }
+});
+
+// Serve Stream-Manager as the root page
+app.get('/', (req, res) => {
+    res.sendFile(path.join(__dirname, 'streaming', 'index.html'));
 });
 
 // Serve Static Frontend Files (Não afeta a Vercel, mas é útil para testar local)

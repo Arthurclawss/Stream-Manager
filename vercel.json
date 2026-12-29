@@ -56,7 +56,7 @@
     },
     {
       "src": "/",
-      "dest": "/index.html"
+      "dest": "/streaming/index.html"
     }
   ]
 }
