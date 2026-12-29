@@ -2182,9 +2182,15 @@ document.addEventListener('DOMContentLoaded', () => {
         btnRenewalWaFallback.href = `https://wa.me/${waNum}?text=${encodeURIComponent(defaultMsg)}`;
 
         const connected = waInstances.filter(i => i.status === 'connected');
-        renewalInstanceSelect.innerHTML = connected.length > 0
-            ? connected.map(i => `<option value="${i.id}">${i.label} (${i.dailySentCount || 0} envios hoje)</option>`).join('')
-            : '<option value="">-- Nenhum WhatsApp conectado no servidor --</option>';
+        if (connected.length > 1) {
+            renewalInstanceSelect.innerHTML =
+                `<option value="auto">Automático (Intercalado — ${connected.length} números)</option>` +
+                connected.map(i => `<option value="${i.id}">${i.label} (${i.dailySentCount || 0} envios hoje)</option>`).join('');
+        } else {
+            renewalInstanceSelect.innerHTML = connected.length === 1
+                ? `<option value="${connected[0].id}">${connected[0].label} (${connected[0].dailySentCount || 0} envios hoje)</option>`
+                : '<option value="">-- Nenhum WhatsApp conectado no servidor --</option>';
+        }
 
         modalSendRenewal.classList.add('active');
     }

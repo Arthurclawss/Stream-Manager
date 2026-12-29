@@ -1411,25 +1411,61 @@ app.post('/api/whatsapp/send-renewal', requireAuth, async (req, res) => {
     const formattedNumber = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
 
     try {
-        const instance = instanceId
-            ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId, status: 'connected' })
-            : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'sender' })
-                || await WhatsappInstance.findOne({ userId: req.userId, status: 'connected' }));
-
-        if (!instance) {
-            return res.status(400).json({ error: 'Nenhum WhatsApp conectado disponível para envio.' });
-        }
-
         const today = new Date().toISOString().slice(0, 10);
         const dailyLimit = Number(process.env.WHATSAPP_DAILY_LIMIT || 50);
-        if (instance.dailySentDate !== today) {
-            instance.dailySentDate = today;
-            instance.dailySentCount = 0;
-        }
-        if (instance.dailySentCount >= dailyLimit) {
-            return res.status(429).json({
-                error: `Limite diário (${dailyLimit} msgs) atingido para "${instance.label}". Selecione outro WhatsApp conectado.`
+        let instance = null;
+
+        if (instanceId && instanceId !== 'auto') {
+            instance = await WhatsappInstance.findOne({ id: instanceId, userId: req.userId, status: 'connected' });
+            if (!instance) {
+                return res.status(400).json({ error: 'Nenhum WhatsApp conectado disponível para envio.' });
+            }
+            if (instance.dailySentDate !== today) {
+                instance.dailySentDate = today;
+                instance.dailySentCount = 0;
+            }
+            if (instance.dailySentCount >= dailyLimit) {
+                return res.status(429).json({
+                    error: `Limite diário (${dailyLimit} msgs) atingido para "${instance.label}". Selecione outro WhatsApp conectado ou use o modo Automático (Intercalado).`
+                });
+            }
+        } else {
+            const connectedInstances = await WhatsappInstance.find({ userId: req.userId, status: 'connected' });
+            if (!connectedInstances.length) {
+                return res.status(400).json({ error: 'Nenhum WhatsApp conectado disponível para envio.' });
+            }
+
+            for (const inst of connectedInstances) {
+                if (inst.dailySentDate !== today) {
+                    inst.dailySentDate = today;
+                    inst.dailySentCount = 0;
+                }
+            }
+
+            const available = connectedInstances.filter(inst => inst.dailySentCount < dailyLimit);
+            if (!available.length) {
+                return res.status(429).json({
+                    error: `Todos os WhatsApps conectados atingiram o limite diário (${dailyLimit} msgs). Conecte outro número ou aguarde amanhã.`
+                });
+            }
+
+            // Intercalado (round-robin): menor uso hoje primeiro; desempate pelo menos usado recentemente e Auxiliares antes do Principal
+            available.sort((a, b) => {
+                if (a.dailySentCount !== b.dailySentCount) {
+                    return a.dailySentCount - b.dailySentCount;
+                }
+                const aTime = a.updatedAt || '';
+                const bTime = b.updatedAt || '';
+                if (aTime !== bTime) {
+                    return aTime.localeCompare(bTime);
+                }
+                if (a.role !== b.role) {
+                    return a.role === 'sender' ? -1 : 1;
+                }
+                return 0;
             });
+
+            instance = available[0];
         }
 
         await evolutionRequest(`/message/sendText/${instance.instanceName}`, {
