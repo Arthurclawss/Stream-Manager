@@ -131,6 +131,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const searchCustomers = document.getElementById('search-customers');
     const filterCustomerStatus = document.getElementById('filter-customer-status');
     const btnMatchAccountsWhatsapp = document.getElementById('btn-match-accounts-whatsapp');
+    const btnDeleteAllCustomers = document.getElementById('btn-delete-all-customers');
     const customersTableList = document.getElementById('customers-table-list');
     const customersEmptyState = document.getElementById('customers-empty-state');
 
@@ -2210,6 +2211,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnMatchAccountsWhatsapp) {
             btnMatchAccountsWhatsapp.addEventListener('click', matchAccountsFromWhatsapp);
         }
+        if (btnDeleteAllCustomers) {
+            btnDeleteAllCustomers.addEventListener('click', deleteAllCustomers);
+        }
         if (btnWaResetOffset) {
             btnWaResetOffset.addEventListener('click', () => {
                 waSyncOffset = 0;
@@ -2742,6 +2746,34 @@ document.addEventListener('DOMContentLoaded', () => {
             if (btnWaApproveAll) {
                 btnWaApproveAll.disabled = false;
                 btnWaApproveAll.textContent = 'Aprovar Tudo';
+            }
+        }
+    }
+
+    async function deleteAllCustomers() {
+        if (!customers.length) {
+            alert('Não há clientes cadastrados para remover.');
+            return;
+        }
+        if (!confirm(`Tem certeza que deseja remover TODOS os ${customers.length} cliente(s)? Esta ação não pode ser desfeita.`)) {
+            return;
+        }
+        try {
+            if (btnDeleteAllCustomers) {
+                btnDeleteAllCustomers.disabled = true;
+                btnDeleteAllCustomers.textContent = 'Removendo...';
+            }
+            customers = [];
+            await saveCustomers();
+            updateUI();
+            renderNotificationsUI();
+        } catch (e) {
+            alert('Erro ao remover todos os clientes.');
+        } finally {
+            if (btnDeleteAllCustomers) {
+                btnDeleteAllCustomers.disabled = false;
+                btnDeleteAllCustomers.innerHTML = '<i data-lucide="trash-2"></i> Remover Todos';
+                if (window.lucide) lucide.createIcons();
             }
         }
     }
