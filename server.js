@@ -731,6 +731,10 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
 
         let qrCode = '';
         let status = 'connecting';
+        const webhookSecret = process.env.EVOLUTION_WEBHOOK_SECRET || '';
+        const createWebhookUrl = webhookUrl
+            ? (webhookSecret ? `${webhookUrl}?secret=${encodeURIComponent(webhookSecret)}` : webhookUrl)
+            : '';
 
         try {
             const created = await evolutionRequest('/instance/create', {
@@ -739,7 +743,15 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
                     instanceName,
                     qrcode: true,
                     integration: 'WHATSAPP-BAILEYS',
-                    syncFullHistory: true
+                    syncFullHistory: true,
+                    ...(createWebhookUrl ? {
+                        webhook: {
+                            url: createWebhookUrl,
+                            byEvents: false,
+                            base64: false,
+                            events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
+                        }
+                    } : {})
                 }
             });
             qrCode = created?.qrcode?.base64 || created?.base64 || '';
@@ -882,14 +894,13 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
                 const type = item?.type || '';
                 if (!jid || !labelId) continue;
 
-                const doc = await WhatsappChatLabel.findOne({ instanceName, remoteJid: jid });
-                const current = new Set(doc?.labels || []);
-                if (type === 'remove') current.delete(String(labelId));
-                else current.add(String(labelId));
-
-                await WhatsappChatLabel.findOneAndUpdate(
+                const labelKey = String(labelId);
+                const update = type === 'remove'
+                    ? { $pull: { labels: labelKey }, $set: { updatedAt: new Date().toISOString() } }
+                    : { $addToSet: { labels: labelKey }, $set: { updatedAt: new Date().toISOString() } };
+                await WhatsappChatLabel.updateOne(
                     { instanceName, remoteJid: jid },
-                    { labels: Array.from(current), updatedAt: new Date().toISOString() },
+                    update,
                     { upsert: true }
                 );
             }
@@ -925,8 +936,11 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'main' })
                 || await WhatsappInstance.findOne({ userId: req.userId, status: 'connected' }));
 
+        if (instance) {
+            await refreshInstanceState(instance);
+        }
         if (!instance || instance.status !== 'connected') {
-            return res.status(400).json({ error: 'Conecte um WhatsApp primeiro antes de sincronizar.' });
+            return res.status(400).json({ error: 'Este WhatsApp está desconectado. Clique em "Conectar" e leia o QR Code novamente antes de extrair.' });
         }
 
         const chatsRes = await evolutionRequest(`/chat/findChats/${instance.instanceName}`, {
@@ -989,7 +1003,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         });
 
         const storedChatLabels = await WhatsappChatLabel.find({ instanceName: instance.instanceName });
-        if (storedChatLabels.length === 0) {
+        {
             const host = req.headers.host;
             const proto = req.headers['x-forwarded-proto'] || 'https';
             const webhookUrl = process.env.APP_BASE_URL
@@ -1009,8 +1023,15 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                             events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
                         }
                     }
-                }).catch(() => {});
+                }).catch(err => console.warn('Webhook ensure warning:', err.message));
             }
+        }
+        const chatsExposeLabels = chats.some(c => (Array.isArray(c.labels) && c.labels.length > 0) || (Array.isArray(c.labelIds) && c.labelIds.length > 0));
+        if (storedChatLabels.length === 0 && !chatsExposeLabels && startOffset === 0) {
+            return res.status(409).json({
+                error: 'Nenhuma etiqueta deste WhatsApp chegou ao sistema ainda. O WhatsApp só envia as etiquetas das conversas no momento do login. '
+                    + 'Clique em "Desconectar", depois em "Conectar" e leia o QR Code novamente. Aguarde cerca de 1 minuto conectado e clique em "Extrair Clientes".'
+            });
         }
         const storedLabelsByKey = new Map();
         const addStoredLabels = (key, labels) => {
