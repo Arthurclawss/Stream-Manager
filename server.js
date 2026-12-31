@@ -1534,13 +1534,21 @@ app.delete('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
 app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
     try {
         const { instanceId } = req.body || {};
-        const instance = instanceId
-            ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId })
-            : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'main' })
-                || await WhatsappInstance.findOne({ userId: req.userId, status: 'connected' }));
-
-        if (instance) {
-            await refreshInstanceState(instance);
+        let instance = null;
+        if (instanceId) {
+            instance = await WhatsappInstance.findOne({ id: instanceId, userId: req.userId });
+            if (instance) await refreshInstanceState(instance);
+        } else {
+            const allInstances = await WhatsappInstance.find({ userId: req.userId });
+            // Prefer 'main' (WhatsApp Principal) first, then any other instance
+            allInstances.sort((a, b) => (a.role === 'main' ? -1 : 1) - (b.role === 'main' ? -1 : 1));
+            for (const cand of allInstances) {
+                await refreshInstanceState(cand);
+                if (cand.status === 'connected') {
+                    instance = cand;
+                    break;
+                }
+            }
         }
         if (!instance || instance.status !== 'connected') {
             return res.status(400).json({ error: 'Conecte seu WhatsApp primeiro para buscar as contas nas conversas.' });
