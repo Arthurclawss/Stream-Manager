@@ -1046,8 +1046,14 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 labelsRes = await evolutionRequest(`/label/syncLabels/${instance.instanceName}`);
             } catch (err) {
                 if (err.statusCode !== 404 && err.statusCode !== 405) throw err;
-                webhookWarning = 'Esta instalação não disponibilizou a sincronização de etiquetas. Foram consultadas as etiquetas já armazenadas.';
+                labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`).catch(() => []);
+                webhookWarning = 'Foram consultadas as etiquetas armazenadas na Evolution API.';
             }
+            if (!Array.isArray(labelsRes) && !(Array.isArray(labelsRes?.labels) && labelsRes.labels.length > 0)) {
+                labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`).catch(() => []);
+            }
+        } else {
+            labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`).catch(() => []);
         }
         const chatsRes = await evolutionRequest(`/chat/findChats/${instance.instanceName}`, {
             method: 'POST',
