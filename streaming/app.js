@@ -2386,6 +2386,7 @@ document.addEventListener('DOMContentLoaded', () => {
         let totalChecked = 0;
         let totalWithMsgs = 0;
         let totalAvailable = 0;
+        let webhookWarning = '';
 
         try {
             while (!waSyncStopRequested) {
@@ -2415,6 +2416,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 totalAdded += (data.added || 0);
+                webhookWarning = data.webhookWarning || webhookWarning;
                 totalChecked += (data.chatsChecked || 0);
                 totalWithMsgs += (data.chatsWithMessages || 0);
                 totalAvailable = data.totalChats || totalChecked;
@@ -2428,7 +2430,10 @@ document.addEventListener('DOMContentLoaded', () => {
                         else btnWaResetOffset.classList.add('hidden');
                     }
                     const prefix = waSyncStopRequested ? 'Extração pausada' : 'Extração concluída';
-                    alert(`${prefix}: ${totalChecked} de ${totalAvailable} conversas verificadas (${totalWithMsgs} com mensagens/etiquetas), ${totalAdded} nova(s) sugestão(ões).`);
+                    const summary = `${prefix}: ${totalChecked} de ${totalAvailable} conversas verificadas (${totalWithMsgs} com mensagens/etiquetas), ${totalAdded} nova(s) sugestão(ões).`;
+                    const catalog = data.knownLabels && `Etiquetas conhecidas: ${data.knownLabels.join(', ') || 'nenhuma'}.`;
+                    const linked = data.associatedLabels && `Etiquetas com conversas identificadas: ${data.associatedLabels.join(', ') || 'nenhuma'}.`;
+                    alert([summary, catalog, linked, webhookWarning].filter(Boolean).join('\n'));
                     break;
                 }
 

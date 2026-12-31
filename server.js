@@ -132,6 +132,14 @@ const WhatsappChatLabelSchema = new mongoose.Schema({
 });
 WhatsappChatLabelSchema.index({ instanceName: 1, remoteJid: 1 }, { unique: true });
 const WhatsappChatLabel = mongoose.model('WhatsappChatLabel', WhatsappChatLabelSchema);
+const labelDefinitionSchema = new mongoose.Schema({
+    instanceName: { type: String, required: true },
+    labelId: { type: String, required: true },
+    name: String,
+    deleted: Boolean
+});
+labelDefinitionSchema.index({ instanceName: 1, labelId: 1 }, { unique: true });
+const WhatsappLabelDefinition = mongoose.model('WhatsappLabelDefinition', labelDefinitionSchema);
 
 const WhatsappContactMetaSchema = new mongoose.Schema({
     instanceName: { type: String, required: true, index: true },
@@ -675,6 +683,7 @@ async function refreshInstanceState(instance) {
     try {
         const stateRes = await evolutionRequest(`/instance/connectionState/${instance.instanceName}`);
         const state = stateRes?.instance?.state || stateRes?.state;
+        if (!['open', 'connecting', 'close', 'closed', 'disconnected'].includes(state)) return instance;
         const mapped = state === 'open' ? 'connected' : (state === 'connecting' ? 'connecting' : 'disconnected');
         if (mapped !== instance.status) {
             instance.status = mapped;
@@ -892,6 +901,9 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
     try {
         if (event.includes('connection') && instanceName) {
             const state = data.state || data?.instance?.state;
+            if (!['open', 'connecting', 'close', 'closed', 'disconnected'].includes(state)) {
+                return res.json({ received: true });
+            }
             const status = state === 'open' ? 'connected' : (state === 'connecting' ? 'connecting' : 'disconnected');
             await WhatsappInstance.findOneAndUpdate(
                 { instanceName },
@@ -901,17 +913,26 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
                     updatedAt: new Date().toISOString()
                 }
             );
+        } else if (event.includes('labels') && event.includes('edit') && instanceName) {
+            for (const label of (Array.isArray(data) ? data : [data])) {
+                if (label?.id == null || (!label.deleted && !label.name?.trim())) continue;
+                await WhatsappLabelDefinition.updateOne(
+                    { instanceName, labelId: String(label.id) },
+                    { $set: { name: label.name || '', deleted: Boolean(label.deleted) } },
+                    { upsert: true }
+                );
+            }
         } else if (event.includes('labels') && instanceName) {
             const rawList = Array.isArray(data) ? data : (Array.isArray(data?.associations) ? data.associations : [data]);
             for (const rawItem of rawList) {
                 const item = rawItem?.association || rawItem;
                 const jid = item?.chatId || item?.remoteJid || item?.key?.remoteJid || '';
-                const labelId = item?.labelId || item?.id || '';
-                const type = item?.type || '';
-                if (!jid || !labelId) continue;
+                const labelId = item?.labelId ?? item?.id ?? '';
+                const removed = rawItem?.type === 'remove' || item?.type === 'remove';
+                if (!jid || labelId === '') continue;
 
                 const labelKey = String(labelId);
-                const update = type === 'remove'
+                const update = removed
                     ? { $pull: { labels: labelKey }, $set: { updatedAt: new Date().toISOString() } }
                     : { $addToSet: { labels: labelKey }, $set: { updatedAt: new Date().toISOString() } };
                 await WhatsappChatLabel.updateOne(
@@ -981,12 +1002,15 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         if (instance) {
             await refreshInstanceState(instance);
         }
+        let webhookWarning = '';
         if (startOffset === 0) {
             // Clean up old pending suggestions created from deleted/unnamed labels (streaming = only digits)
             await WhatsappSuggestion.deleteMany({ userId: req.userId, status: 'pending', streamingService: { $regex: /^\d+$/ } }).catch(() => {});
         }
         if (!instance || instance.status !== 'connected') {
-            return res.status(400).json({ error: 'Este WhatsApp está desconectado. Clique em "Conectar" e leia o QR Code novamente antes de extrair.' });
+            return res.status(400).json({ error: instance?.status === 'connecting'
+                ? 'O WhatsApp está conectando. Aguarde e tente extrair novamente.'
+                : 'Nenhuma sessão conectada disponível para esta extração. Confira o status do WhatsApp.' });
         }
 
         const chatsRes = await evolutionRequest(`/chat/findChats/${instance.instanceName}`, {
@@ -994,11 +1018,11 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             body: {}
         });
         const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
-        const labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`).catch(() => []);
+        const labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`);
         const rawLabels = Array.isArray(labelsRes) ? labelsRes : (labelsRes?.labels || []);
         const labelNameById = new Map();
         rawLabels.forEach(lb => {
-            if (lb?.id && lb?.name) {
+            if (lb?.id != null && lb?.name) {
                 labelNameById.set(String(lb.id), String(lb.name));
             }
         });
@@ -1006,7 +1030,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const contactsRes = await evolutionRequest(`/chat/findContacts/${instance.instanceName}`, {
             method: 'POST',
             body: {}
-        }).catch(() => []);
+        });
         const contactsList = Array.isArray(contactsRes) ? contactsRes : (contactsRes?.contacts || []);
         const contactNameByJid = new Map();
         const savedNameByJid = new Map();
@@ -1048,8 +1072,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
         });
 
-        const storedChatLabels = await WhatsappChatLabel.find({ instanceName: instance.instanceName });
-        {
+        if (startOffset === 0) {
             const host = req.headers.host;
             const proto = req.headers['x-forwarded-proto'] || 'https';
             const webhookUrl = process.env.APP_BASE_URL
@@ -1069,14 +1092,20 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                             events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
                         }
                     }
-                }).catch(err => console.warn('Webhook ensure warning:', err.message));
+                }).catch(() => {
+                    webhookWarning = 'Não foi possível confirmar o recebimento de novas alterações de etiquetas. Tente extrair novamente com a sessão atual.';
+                });
             }
         }
-        const chatsExposeLabels = chats.some(c => (Array.isArray(c.labels) && c.labels.length > 0) || (Array.isArray(c.labelIds) && c.labelIds.length > 0));
-        if (storedChatLabels.length === 0 && !chatsExposeLabels && startOffset === 0) {
+        const storedChatLabels = await WhatsappChatLabel.find({ instanceName: instance.instanceName });
+        const editedLabels = await WhatsappLabelDefinition.find({ instanceName: instance.instanceName }).lean();
+        for (const label of editedLabels) {
+            labelNameById.set(label.labelId, label.deleted ? '' : label.name);
+        }
+        const hasLabelData = c => (Array.isArray(c.labels) && c.labels.length > 0) || (Array.isArray(c.labelIds) && c.labelIds.length > 0);
+        if (storedChatLabels.length === 0 && !chats.some(hasLabelData) && !contactsList.some(hasLabelData) && startOffset === 0) {
             return res.status(409).json({
-                error: 'Nenhuma etiqueta deste WhatsApp chegou ao sistema ainda. O WhatsApp só envia as etiquetas das conversas no momento do login. '
-                    + 'Clique em "Desconectar", depois em "Conectar" e leia o QR Code novamente. Aguarde cerca de 1 minuto conectado e clique em "Extrair Clientes".'
+                error: 'Nenhuma associação de etiqueta foi encontrada nas conversas, na agenda ou nos eventos recebidos deste WhatsApp.'
             });
         }
         const storedLabelsByKey = new Map();
@@ -1092,6 +1121,15 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 if (p.length >= 8) addStoredLabels(p, doc.labels);
             }
         });
+        for (const contact of contactsList) {
+            const labels = [
+                ...(Array.isArray(contact.labels) ? contact.labels : []),
+                ...(Array.isArray(contact.labelIds) ? contact.labelIds : [])
+            ];
+            for (const key of [contact.remoteJid || contact.id, contact.lid, contact.remoteJidAlt, normalizePhone(contact.phoneNumber)]) {
+                addStoredLabels(key, labels);
+            }
+        }
 
         const resolveChatLabels = (chat) => {
             const jid = chat.remoteJid || chat.id || '';
@@ -1110,7 +1148,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 if (typeof item === 'object' && item !== null) {
                     name = String(item.name || labelNameById.get(String(item.id)) || '').trim();
                 } else {
-                    const key = String(item || '').trim();
+                    const key = String(item ?? '').trim();
                     // Only accept IDs that map to a real, named label in this WhatsApp.
                     // Unknown numeric IDs come from deleted/empty labels and must be ignored.
                     name = labelNameById.has(key)
@@ -1351,6 +1389,9 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         res.json({
             success: true,
             added: createdCount,
+            webhookWarning,
+            knownLabels: [...new Set([...labelNameById.values()].filter(Boolean))],
+            associatedLabels: [...new Set(baseCandidates.flatMap(resolveChatLabels))],
             chatsChecked: directChats.length,
             chatsWithMessages: chatsWithLabels,
             totalChats: filteredChats.length,
