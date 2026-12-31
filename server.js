@@ -1013,12 +1013,21 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 : 'Nenhuma sessão conectada disponível para esta extração. Confira o status do WhatsApp.' });
         }
 
+        let labelsRes;
+        if (startOffset === 0) {
+            try {
+                labelsRes = await evolutionRequest(`/label/syncLabels/${instance.instanceName}`);
+            } catch (err) {
+                if (err.statusCode !== 404 && err.statusCode !== 405) throw err;
+                webhookWarning = 'Esta instalação não disponibilizou a sincronização de etiquetas. Foram consultadas as etiquetas já armazenadas.';
+            }
+        }
         const chatsRes = await evolutionRequest(`/chat/findChats/${instance.instanceName}`, {
             method: 'POST',
             body: {}
         });
         const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
-        const labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`);
+        labelsRes ??= await evolutionRequest(`/label/findLabels/${instance.instanceName}`);
         const rawLabels = Array.isArray(labelsRes) ? labelsRes : (labelsRes?.labels || []);
         const labelNameById = new Map();
         rawLabels.forEach(lb => {
