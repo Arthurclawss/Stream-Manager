@@ -2087,13 +2087,24 @@ document.addEventListener('DOMContentLoaded', () => {
         const valStr = planValue > 0 ? `R$ ${Number(planValue).toFixed(2).replace('.', ',')}` : '';
         const pixLine = pixKey ? `\nChave Pix: ${pixKey}` : '';
 
+        const rawName = String(name || '').trim();
+        const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato', 'você', 'voce', 'you'];
+        const hasValidName = Boolean(
+            rawName
+            && !/^\d+$/.test(rawName)
+            && !/[∙•·]/.test(rawName)
+            && !/^\+?\d[\d\s().-]*$/.test(rawName)
+            && !invalidNames.includes(rawName.toLowerCase())
+        );
+        const greeting = hasValidName ? `Olá, ${rawName}!` : 'Olá!';
+
         if (templateType === 'expired') {
-            return `Olá, ${name}! Sua assinatura de ${serviceLabel} (${planLabel}) venceu em ${dueStr}.${valStr ? ` Valor: ${valStr}.` : ''}${pixLine}\nGostaria de renovar para reativar seu acesso?`;
+            return `${greeting} Sua assinatura de ${serviceLabel} (${planLabel}) venceu em ${dueStr}.${valStr ? ` Valor: ${valStr}.` : ''}${pixLine}\nGostaria de renovar para reativar seu acesso?`;
         }
         if (templateType === 'access') {
-            return `Olá, ${name}! Segue a confirmação da sua assinatura de ${serviceLabel} (${planLabel}), válida até ${dueStr}.${valStr ? ` Valor: ${valStr}.` : ''}\nQualquer dúvida estou à disposição!`;
+            return `${greeting} Segue a confirmação da sua assinatura de ${serviceLabel} (${planLabel}), válida até ${dueStr}.${valStr ? ` Valor: ${valStr}.` : ''}\nQualquer dúvida estou à disposição!`;
         }
-        return `Olá, ${name}! Passando para lembrar que sua assinatura de ${serviceLabel} (${planLabel}) vence em ${dueStr}.${valStr ? ` Valor: ${valStr}.` : ''}${pixLine}\nDeseja renovar para continuar assistindo?`;
+        return `${greeting} Passando para lembrar que sua assinatura de ${serviceLabel} (${planLabel}) vence em ${dueStr}.${valStr ? ` Valor: ${valStr}.` : ''}${pixLine}\nDeseja renovar para continuar assistindo?`;
     }
 
     function setupRenewalModal() {
