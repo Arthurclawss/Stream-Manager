@@ -2805,7 +2805,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 renderNotificationsUI();
             }
 
-            alert(`Vinculação concluída (${data.viaInstance || 'WhatsApp Principal'}): ${data.customersChecked || 0} cliente(s) verificado(s), ${data.matchedCount || 0} conta(s) vinculada(s) automaticamente.`);
+            alert(`Vinculação concluída (${data.viaInstance || 'WhatsApp Principal'}): ${data.customersChecked || 0} cliente(s) verificado(s), ${data.messagesScanned || 0} mensagem(ns) lida(s), ${data.matchedCount || 0} conta(s) vinculada(s) automaticamente.`);
         } catch (e) {
             alert('Erro ao vincular contas pelo WhatsApp.');
         } finally {

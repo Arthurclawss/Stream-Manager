@@ -1651,6 +1651,7 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
         const linkRegex = /(?:https?:\/\/|www\.)[^\s<>"']+|(?<![a-zA-Z0-9@._-])[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s<>"']*/gi;
         const targetCustomers = customersList.filter(c => normalizePhone(c.phone).length >= 8);
         let matchedCount = 0;
+        let messagesScanned = 0;
 
         for (let i = 0; i < targetCustomers.length; i += 5) {
             const chunk = targetCustomers.slice(i, i + 5);
@@ -1673,6 +1674,7 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                     const totalPages = Number(msgsRes?.messages?.pages || 1);
                     if (page >= totalPages || pageRecs.length < 50) break;
                 }
+                messagesScanned += rawMsgs.length;
                 const foundAccounts = [];
                 const seenAccIds = new Set();
                 const addMatchedAccount = (acc) => {
@@ -1783,6 +1785,7 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             success: true,
             matchedCount,
             customersChecked: targetCustomers.length,
+            messagesScanned,
             viaInstance: instance.label || instance.instanceName,
             customers: customersList
         });
