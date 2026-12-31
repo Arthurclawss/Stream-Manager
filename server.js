@@ -1258,13 +1258,26 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const hasMore = nextOffset < filteredChats.length;
 
         // Also index existing Customers in MongoDB by phone suffix so known names are reused
+        // and removed customers can be re-extracted cleanly
         const custDoc = await Customers.findOne({ userId: req.userId });
         const existingCustomerNameByPhone = new Map();
+        const existingCustomerServicesByPhone = new Map();
         if (custDoc && Array.isArray(custDoc.data)) {
             custDoc.data.forEach(c => {
                 const p = normalizePhone(c.phone);
-                if (p.length >= 8 && c.name) {
-                    existingCustomerNameByPhone.set(p.slice(-8), String(c.name).trim());
+                if (p.length >= 8) {
+                    const key = p.slice(-8);
+                    if (c.name) existingCustomerNameByPhone.set(key, String(c.name).trim());
+                    if (!existingCustomerServicesByPhone.has(key)) {
+                        existingCustomerServicesByPhone.set(key, new Set());
+                    }
+                    const svcSet = existingCustomerServicesByPhone.get(key);
+                    if (c.streamingService) svcSet.add(String(c.streamingService).trim().toLowerCase());
+                    if (Array.isArray(c.subscriptions)) {
+                        c.subscriptions.forEach(s => {
+                            if (s?.streamingService) svcSet.add(String(s.streamingService).trim().toLowerCase());
+                        });
+                    }
                 }
             });
         }
@@ -1431,14 +1444,20 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 }];
 
             for (const sub of subs) {
-                const exists = await WhatsappSuggestion.findOne({
+                const pendingExists = await WhatsappSuggestion.findOne({
                     userId: req.userId,
                     phone: resolvedPhone,
                     streamingService: sub.streamingService,
                     purchaseDate: sub.purchaseDate,
-                    status: { $in: ['pending', 'approved'] }
+                    status: 'pending'
                 });
-                if (exists) continue;
+                if (pendingExists) continue;
+
+                const phoneKey = resolvedPhone.length >= 8 ? resolvedPhone.slice(-8) : '';
+                const existingSvcs = phoneKey ? existingCustomerServicesByPhone.get(phoneKey) : null;
+                if (existingSvcs && existingSvcs.has(String(sub.streamingService || '').trim().toLowerCase())) {
+                    continue;
+                }
 
                 await WhatsappSuggestion.create({
                     id: crypto.randomUUID(),
