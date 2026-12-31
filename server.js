@@ -888,9 +888,8 @@ app.get('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
 // 6. Sync recent WhatsApp chats and extract customer contracts via Gemini (supports WhatsApp Business labels & saved contacts)
 app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
     try {
-        const { instanceId, labelFilter, labeledOnly = true, offset = 0 } = req.body || {};
+        const { instanceId, labelFilter, offset = 0 } = req.body || {};
         const cleanLabelFilter = String(labelFilter || '').trim().toLowerCase();
-        const requireLabels = (labeledOnly !== false) || Boolean(cleanLabelFilter);
         const startOffset = Math.max(0, parseInt(offset, 10) || 0);
         const batchSize = 15;
 
@@ -1021,16 +1020,14 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         const baseCandidates = combinedChats;
 
-        const filteredChats = requireLabels
-            ? baseCandidates.filter(c => {
-                const labels = resolveChatLabels(c);
-                if (labels.length === 0) return false;
-                if (cleanLabelFilter) {
-                    return labels.some(l => l.toLowerCase().includes(cleanLabelFilter));
-                }
-                return true;
-            })
-            : baseCandidates;
+        const filteredChats = baseCandidates.filter(c => {
+            const labels = resolveChatLabels(c);
+            if (labels.length === 0) return false;
+            if (cleanLabelFilter) {
+                return labels.some(l => l.toLowerCase().includes(cleanLabelFilter));
+            }
+            return true;
+        });
 
         const todayIso = new Date().toISOString().slice(0, 10);
         const defaultDueIso = addDaysIso(todayIso, 30);

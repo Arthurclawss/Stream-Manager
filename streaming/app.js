@@ -78,7 +78,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const waNewRole = document.getElementById('wa-new-role');
     const btnWaConnect = document.getElementById('btn-wa-connect');
     const waInstancesList = document.getElementById('wa-instances-list');
-    const waLabeledOnly = document.getElementById('wa-labeled-only');
     const waLabelFilter = document.getElementById('wa-label-filter');
     const btnWaResetOffset = document.getElementById('btn-wa-reset-offset');
     const btnWaApproveAll = document.getElementById('btn-wa-approve-all');
@@ -2199,9 +2198,6 @@ document.addEventListener('DOMContentLoaded', () => {
     function setupWhatsappTab() {
         if (!btnWaConnect) return;
         btnWaConnect.addEventListener('click', () => connectWhatsapp());
-        if (waLabeledOnly) {
-            waLabeledOnly.addEventListener('change', () => { waSyncOffset = 0; });
-        }
         if (waLabelFilter) {
             waLabelFilter.addEventListener('input', () => { waSyncOffset = 0; });
         }
@@ -2409,7 +2405,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     body: JSON.stringify({
                         instanceId,
                         labelFilter: waLabelFilter ? waLabelFilter.value.trim() : '',
-                        labeledOnly: waLabeledOnly ? waLabeledOnly.checked : true,
                         offset: currentOffset
                     })
                 });
