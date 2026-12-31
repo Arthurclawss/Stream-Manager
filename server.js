@@ -939,6 +939,10 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         if (instance) {
             await refreshInstanceState(instance);
         }
+        if (startOffset === 0) {
+            // Clean up old pending suggestions created from deleted/unnamed labels (streaming = only digits)
+            await WhatsappSuggestion.deleteMany({ userId: req.userId, status: 'pending', streamingService: { $regex: /^\d+$/ } }).catch(() => {});
+        }
         if (!instance || instance.status !== 'connected') {
             return res.status(400).json({ error: 'Este WhatsApp está desconectado. Clique em "Conectar" e leia o QR Code novamente antes de extrair.' });
         }
@@ -1058,11 +1062,21 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 ...(altJid ? (storedLabelsByKey.get(altJid) || []) : []),
                 ...(p.length >= 8 ? (storedLabelsByKey.get(p) || []) : [])
             ];
+            const systemLabelNames = ['no lidas', 'nao lidas', 'não lidas', 'unread', 'favoritos', 'favorites', 'grupos', 'groups', 'people', 'pessoas'];
             const resolved = raw.map(item => {
+                let name = '';
                 if (typeof item === 'object' && item !== null) {
-                    return String(item.name || labelNameById.get(String(item.id)) || '').trim();
+                    name = String(item.name || labelNameById.get(String(item.id)) || '').trim();
+                } else {
+                    const key = String(item || '').trim();
+                    // Only accept IDs that map to a real, named label in this WhatsApp.
+                    // Unknown numeric IDs come from deleted/empty labels and must be ignored.
+                    name = labelNameById.has(key)
+                        ? String(labelNameById.get(key)).trim()
+                        : (/^\d+$/.test(key) ? '' : key);
                 }
-                return String(labelNameById.get(String(item)) || item).trim();
+                if (!name || systemLabelNames.includes(name.toLowerCase())) return '';
+                return name;
             }).filter(Boolean);
             return Array.from(new Set(resolved));
         };
@@ -1126,7 +1140,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         const todayIso = new Date().toISOString().slice(0, 10);
         const defaultDueIso = addDaysIso(todayIso, 30);
-        const scanLimit = 60;
+        const scanLimit = 25;
         const directChats = filteredChats.slice(startOffset, startOffset + scanLimit);
         const nextOffset = startOffset + directChats.length;
         const hasMore = nextOffset < filteredChats.length;
@@ -1146,7 +1160,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato', 'você', 'voce', 'you'];
         const isValidName = (val) => {
             const s = String(val || '').trim();
-            return Boolean(s && !/^\d+$/.test(s) && !invalidNames.includes(s.toLowerCase()));
+            return Boolean(s && !/^\d+$/.test(s) && !/[∙•·]/.test(s) && !/^\+?\d[\d\s().-]*$/.test(s) && !invalidNames.includes(s.toLowerCase()));
         };
 
         let createdCount = 0;
