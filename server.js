@@ -1685,7 +1685,11 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                 };
 
                 rawMsgs.forEach(m => {
-                    const msg = m?.message || {};
+                    const outer = m?.message || {};
+                    const msg = outer.ephemeralMessage?.message
+                        || outer.viewOnceMessage?.message
+                        || outer.viewOnceMessageV2?.message
+                        || outer;
                     const text = msg.conversation
                         || msg.extendedTextMessage?.text
                         || msg.imageMessage?.caption
