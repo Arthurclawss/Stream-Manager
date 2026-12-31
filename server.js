@@ -528,7 +528,7 @@ const PLAN_CATALOG = [
     { name: 'Apple TV (Tela)', price: 2.00, days: 30, aliases: ['apple tv', 'apple'] },
     { name: 'Apple TV + MLS (Tela)', price: 3.00, days: 30, aliases: ['apple tv + mls', 'apple mls'] },
     { name: 'Canva Premium (No seu e-mail)', price: 2.00, days: 30, aliases: ['canva', 'canva premium'] },
-    { name: 'Crunchyroll Mega Fan (Tela)', price: 3.00, days: 30, aliases: ['crunchyroll'] },
+    { name: 'Crunchyroll Mega Fan (Tela)', price: 3.00, days: 30, aliases: ['crunchyroll', 'crunchrool', 'crunchroll', 'crunchyrool', 'crunchy'] },
     { name: 'ChatGPT Go (1 Acesso)', price: 8.00, days: 30, aliases: ['chatgpt', 'chatgpt go'] },
     { name: 'ChatGPT Go (No seu e-mail)', price: 12.00, days: 30, aliases: ['chatgpt email'] },
     { name: 'CapCut Mensal (1 Acesso)', price: 9.00, days: 30, aliases: ['capcut'] },
