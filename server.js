@@ -566,12 +566,35 @@ const PLAN_CATALOG = [
     { name: 'Combate (Tela)', price: 3.00, days: 30, aliases: ['combate'] }
 ];
 
+function normalizeMatchText(text) {
+    return String(text || '')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+}
+
 function matchCatalogPlan(labelText) {
-    const clean = String(labelText || '').trim().toLowerCase();
+    const clean = normalizeMatchText(labelText);
     if (!clean) return null;
-    return PLAN_CATALOG.find(p =>
-        p.name.toLowerCase() === clean || p.aliases.some(a => clean === a || clean.includes(a))
-    ) || null;
+
+    const exact = PLAN_CATALOG.find(p => normalizeMatchText(p.name) === clean);
+    if (exact) return exact;
+
+    let bestPlan = null;
+    let bestLen = 0;
+    for (const p of PLAN_CATALOG) {
+        for (const rawAlias of p.aliases) {
+            const alias = normalizeMatchText(rawAlias);
+            if (alias && (clean === alias || clean.includes(alias))) {
+                if (alias.length > bestLen) {
+                    bestLen = alias.length;
+                    bestPlan = p;
+                }
+            }
+        }
+    }
+    return bestPlan;
 }
 
 function getPeriodDaysFromLabel(labelText) {
@@ -962,19 +985,30 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         });
 
         const storedChatLabels = await WhatsappChatLabel.find({ instanceName: instance.instanceName });
-        const storedLabelsByJid = new Map();
+        const storedLabelsByKey = new Map();
+        const addStoredLabels = (key, labels) => {
+            if (!key || !Array.isArray(labels) || labels.length === 0) return;
+            const prev = storedLabelsByKey.get(key) || [];
+            storedLabelsByKey.set(key, Array.from(new Set([...prev, ...labels])));
+        };
         storedChatLabels.forEach(doc => {
-            if (doc.remoteJid && Array.isArray(doc.labels)) {
-                storedLabelsByJid.set(doc.remoteJid, doc.labels);
+            if (doc.remoteJid && Array.isArray(doc.labels) && doc.labels.length > 0) {
+                addStoredLabels(doc.remoteJid, doc.labels);
+                const p = normalizePhone(doc.remoteJid);
+                if (p.length >= 8) addStoredLabels(p, doc.labels);
             }
         });
 
         const resolveChatLabels = (chat) => {
             const jid = chat.remoteJid || chat.id || '';
+            const altJid = chat.remoteJidAlt || '';
+            const p = normalizePhone(chat.phoneNumber || altJid || phoneByJid.get(jid) || jid);
             const raw = [
                 ...(Array.isArray(chat.labels) ? chat.labels : []),
                 ...(Array.isArray(chat.labelIds) ? chat.labelIds : []),
-                ...(storedLabelsByJid.get(jid) || [])
+                ...(storedLabelsByKey.get(jid) || []),
+                ...(altJid ? (storedLabelsByKey.get(altJid) || []) : []),
+                ...(p.length >= 8 ? (storedLabelsByKey.get(p) || []) : [])
             ];
             const resolved = raw.map(item => {
                 if (typeof item === 'object' && item !== null) {
@@ -985,7 +1019,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             return Array.from(new Set(resolved));
         };
 
-        // Only scan real WhatsApp chats (plus contacts that have WhatsApp Business labels),
+        // Only scan real WhatsApp chats (plus contacts/stored label records that have WhatsApp Business labels),
         // so we don't scan 1000+ old phonebook entries that have no conversation.
         const seenJids = new Set();
         const combinedChats = [];
@@ -1004,7 +1038,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         });
         contactsList.forEach(ct => {
             const jid = ct.remoteJid || ct.id || '';
-            const hasLabels = Array.isArray(ct.labels) && ct.labels.length > 0;
+            const hasLabels = (Array.isArray(ct.labels) && ct.labels.length > 0) || storedLabelsByKey.has(jid);
             if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast' && !seenJids.has(jid) && hasLabels) {
                 seenJids.add(jid);
                 combinedChats.push({
@@ -1013,7 +1047,20 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                     name: ct.name || ct.pushName || ct.verifiedName || '',
                     phoneNumber: ct.phoneNumber || '',
                     remoteJidAlt: ct.remoteJidAlt || '',
-                    labels: ct.labels || []
+                    labels: ct.labels || storedLabelsByKey.get(jid) || []
+                });
+            }
+        });
+        storedChatLabels.forEach(doc => {
+            const jid = doc.remoteJid || '';
+            if ((jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast' && !seenJids.has(jid) && Array.isArray(doc.labels) && doc.labels.length > 0) {
+                seenJids.add(jid);
+                combinedChats.push({
+                    remoteJid: jid,
+                    pushName: contactNameByJid.get(jid) || '',
+                    name: savedNameByJid.get(jid) || contactNameByJid.get(jid) || '',
+                    phoneNumber: phoneByJid.get(jid) || '',
+                    labels: doc.labels
                 });
             }
         });
