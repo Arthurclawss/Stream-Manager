@@ -1118,8 +1118,8 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         for (const item of preparedChats) {
             const { cleanName, resolvedPhone, chatLabels } = item;
-            if (labeledCandidates.length > 0 && chatLabels.length === 0) continue;
-            if (chatLabels.length > 0) chatsWithLabels++;
+            if (chatLabels.length === 0) continue;
+            chatsWithLabels++;
 
             const subs = chatLabels.length > 0
                 ? extractSubscriptionsFromLabels(chatLabels, todayIso)
