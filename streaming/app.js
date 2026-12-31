@@ -78,7 +78,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const waNewRole = document.getElementById('wa-new-role');
     const btnWaConnect = document.getElementById('btn-wa-connect');
     const waInstancesList = document.getElementById('wa-instances-list');
-    const waSavedOnly = document.getElementById('wa-saved-only');
     const waLabeledOnly = document.getElementById('wa-labeled-only');
     const waLabelFilter = document.getElementById('wa-label-filter');
     const btnWaResetOffset = document.getElementById('btn-wa-reset-offset');
@@ -2200,9 +2199,6 @@ document.addEventListener('DOMContentLoaded', () => {
     function setupWhatsappTab() {
         if (!btnWaConnect) return;
         btnWaConnect.addEventListener('click', () => connectWhatsapp());
-        if (waSavedOnly) {
-            waSavedOnly.addEventListener('change', () => { waSyncOffset = 0; });
-        }
         if (waLabeledOnly) {
             waLabeledOnly.addEventListener('change', () => { waSyncOffset = 0; });
         }
@@ -2413,8 +2409,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     body: JSON.stringify({
                         instanceId,
                         labelFilter: waLabelFilter ? waLabelFilter.value.trim() : '',
-                        savedOnly: waSavedOnly ? waSavedOnly.checked : false,
-                        labeledOnly: waLabeledOnly ? waLabeledOnly.checked : false,
+                        labeledOnly: waLabeledOnly ? waLabeledOnly.checked : true,
                         offset: currentOffset
                     })
                 });

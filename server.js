@@ -888,9 +888,9 @@ app.get('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
 // 6. Sync recent WhatsApp chats and extract customer contracts via Gemini (supports WhatsApp Business labels & saved contacts)
 app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
     try {
-        const { instanceId, labelFilter, savedOnly, labeledOnly, offset = 0 } = req.body || {};
+        const { instanceId, labelFilter, labeledOnly = true, offset = 0 } = req.body || {};
         const cleanLabelFilter = String(labelFilter || '').trim().toLowerCase();
-        const requireLabels = Boolean(labeledOnly) || Boolean(cleanLabelFilter);
+        const requireLabels = (labeledOnly !== false) || Boolean(cleanLabelFilter);
         const startOffset = Math.max(0, parseInt(offset, 10) || 0);
         const batchSize = 15;
 
@@ -1019,25 +1019,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
         });
 
-        const baseCandidates = combinedChats.filter(c => {
-            const jid = c.remoteJid || c.id || '';
-            const phone = normalizePhone(c.phoneNumber || c.remoteJidAlt || phoneByJid.get(jid) || jid);
-            const hasAnyKnownName = Boolean(
-                (c.name && !/^\d+$/.test(String(c.name).trim()))
-                || (c.pushName && !/^\d+$/.test(String(c.pushName).trim()))
-                || (c.lastMessage?.pushName && !/^\d+$/.test(String(c.lastMessage.pushName).trim()))
-                || savedNameByJid.get(jid)
-                || savedNameByJid.get(phone)
-                || contactNameByJid.get(jid)
-                || contactNameByJid.get(phone)
-                || knownContactJids.has(jid)
-                || (phone && knownContactJids.has(phone))
-            );
-            if (savedOnly && !hasAnyKnownName) {
-                return false;
-            }
-            return true;
-        });
+        const baseCandidates = combinedChats;
 
         const filteredChats = requireLabels
             ? baseCandidates.filter(c => {
