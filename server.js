@@ -1539,6 +1539,9 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'main' })
                 || await WhatsappInstance.findOne({ userId: req.userId, status: 'connected' }));
 
+        if (instance) {
+            await refreshInstanceState(instance);
+        }
         if (!instance || instance.status !== 'connected') {
             return res.status(400).json({ error: 'Conecte seu WhatsApp primeiro para buscar as contas nas conversas.' });
         }
@@ -1624,14 +1627,22 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             await Promise.all(chunk.map(async (cust) => {
                 const rawPhone = normalizePhone(cust.phone);
                 const fullPhone = rawPhone.length <= 11 ? `55${rawPhone}` : rawPhone;
-                const jid = jidByPhoneSuffix.get(rawPhone.slice(-8)) || `${fullPhone}@s.whatsapp.net`;
+                const jid = jidByPhoneSuffix.get(rawPhone.slice(-8))
+                    || (rawPhone.length >= 14 ? `${rawPhone}@lid` : `${fullPhone}@s.whatsapp.net`);
 
-                const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
-                    method: 'POST',
-                    body: { where: { key: { remoteJid: jid } }, limit: 40 }
-                }).catch(() => []);
-
-                const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
+                const rawMsgs = [];
+                const maxPages = 4;
+                for (let page = 1; page <= maxPages; page++) {
+                    const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
+                        method: 'POST',
+                        body: { where: { key: { remoteJid: jid } }, page, offset: 50 }
+                    }).catch(() => []);
+                    const pageRecs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
+                    if (pageRecs.length === 0) break;
+                    rawMsgs.push(...pageRecs);
+                    const totalPages = Number(msgsRes?.messages?.pages || 1);
+                    if (page >= totalPages || pageRecs.length < 50) break;
+                }
                 const foundAccounts = [];
                 const seenAccIds = new Set();
                 const addMatchedAccount = (acc) => {
@@ -1742,6 +1753,7 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             success: true,
             matchedCount,
             customersChecked: targetCustomers.length,
+            viaInstance: instance.label || instance.instanceName,
             customers: customersList
         });
     } catch (e) {
