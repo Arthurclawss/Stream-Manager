@@ -1592,12 +1592,15 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
 
             if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawLower)) {
                 accountByEmail.set(rawLower, acc);
-            } else if (rawLower.startsWith('@') && rawLower.length >= 3) {
-                accountByHandle.set(rawLower, acc);
+            } else {
+                const strippedHandle = rawLower.replace(/^[.\s]+/, '');
+                if (strippedHandle.startsWith('@') && strippedHandle.length >= 3) {
+                    accountByHandle.set(strippedHandle, acc);
+                }
             }
 
             const digits = raw.replace(/\D/g, '');
-            if (digits.length === 11 && /^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$/.test(raw)) {
+            if (digits.length === 11) {
                 accountByCpf.set(digits, acc);
             }
 
@@ -1624,8 +1627,8 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
         });
 
         const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-        const handleRegex = /(?:^|[\s:;(\["'])(@[a-zA-Z0-9._-]{2,})/g;
-        const cpfRegex = /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g;
+        const handleRegex = /(?:^|[\s:;(\["'.])(@[a-zA-Z0-9._-]{2,})/g;
+        const cpfRegex = /(?<!\d)\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?!\d)|(?<!\d)\d{11}(?!\d)/g;
         const linkRegex = /(?:https?:\/\/|www\.)[^\s<>"']+|(?<![a-zA-Z0-9@._-])[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s<>"']*/gi;
         const targetCustomers = customersList.filter(c => normalizePhone(c.phone).length >= 8);
         let matchedCount = 0;
