@@ -1072,12 +1072,25 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const savedNameByJid = new Map();
         const knownContactJids = new Set();
         const phoneByJid = new Map();
+        const contactByPicKey = new Map();
+        const extractPicKey = (url) => {
+            if (!url) return '';
+            const m = String(url).match(/\/([^/?]+\.(?:jpg|jpeg|png))/i);
+            return m ? m[1] : '';
+        };
         contactsList.forEach(ct => {
             const cJid = ct.remoteJid || ct.id || '';
             const cLid = ct.lid || '';
             const savedName = (ct.name || '').trim();
             const cName = savedName || ct.pushName || ct.verifiedName || '';
             const cRealPhone = normalizePhone(ct.phoneNumber || ct.remoteJidAlt || '');
+            if (cJid.endsWith('@s.whatsapp.net')) {
+                const pk = extractPicKey(ct.profilePicUrl);
+                const realNum = normalizePhone(cJid);
+                if (pk && realNum) {
+                    contactByPicKey.set(pk, { phone: realNum, name: cName });
+                }
+            }
             if (cJid) {
                 knownContactJids.add(cJid);
                 const cPhone = normalizePhone(cJid);
@@ -1306,7 +1319,38 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 let resolvedPhone = phone;
                 let resolvedName = String(rawCandidates.find(isValidPersonName) || '').trim();
                 const chatLabels = resolveChatLabels(chat);
-                const needRealPhone = String(jid).endsWith('@lid') && !metaPhoneByJid.has(jid) && !(lastMsgAlt && !lastMsgAlt.endsWith('@lid'));
+                const isLidJid = String(jid).endsWith('@lid');
+                const lidDigits = isLidJid ? normalizePhone(jid) : '';
+                let needRealPhone = isLidJid && !metaPhoneByJid.has(jid) && !(lastMsgAlt && !lastMsgAlt.endsWith('@lid'));
+
+                // Match @lid chats against real @s.whatsapp.net contacts via unique profile photo filename
+                if (needRealPhone && contactByPicKey.size > 0) {
+                    let picHit = null;
+                    const chatPicKey = extractPicKey(chat.profilePicUrl);
+                    if (chatPicKey) picHit = contactByPicKey.get(chatPicKey) || null;
+                    if (!picHit) {
+                        const prof = await evolutionRequest(`/chat/fetchProfile/${instance.instanceName}`, {
+                            method: 'POST',
+                            body: { number: jid }
+                        }).catch(() => null);
+                        const profPicKey = extractPicKey(prof?.picture);
+                        if (profPicKey) picHit = contactByPicKey.get(profPicKey) || null;
+                    }
+                    if (picHit && picHit.phone) {
+                        resolvedPhone = picHit.phone;
+                        needRealPhone = false;
+                        if (!isValidPersonName(resolvedName) && isValidPersonName(picHit.name)) {
+                            resolvedName = String(picHit.name).trim();
+                        }
+                        const cacheFields = { realPhone: resolvedPhone, updatedAt: new Date().toISOString() };
+                        if (isValidPersonName(resolvedName)) cacheFields.displayName = resolvedName;
+                        await WhatsappContactMeta.updateOne(
+                            { instanceName: instance.instanceName, remoteJid: jid },
+                            { $set: cacheFields },
+                            { upsert: true }
+                        ).catch(() => {});
+                    }
+                }
 
                 if (!isValidPersonName(resolvedName) || needRealPhone) {
                     const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
@@ -1351,6 +1395,15 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                     if (byResolvedPhone) {
                         resolvedName = String(byResolvedPhone).trim();
                     }
+                }
+
+                if (lidDigits && resolvedPhone && resolvedPhone !== lidDigits) {
+                    const upgradeFields = { phone: resolvedPhone };
+                    if (isValidPersonName(resolvedName)) upgradeFields.name = resolvedName;
+                    await WhatsappSuggestion.updateMany(
+                        { userId: req.userId, status: 'pending', phone: lidDigits },
+                        { $set: upgradeFields }
+                    ).catch(() => {});
                 }
 
                 return {
