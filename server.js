@@ -133,6 +133,22 @@ const WhatsappChatLabelSchema = new mongoose.Schema({
 WhatsappChatLabelSchema.index({ instanceName: 1, remoteJid: 1 }, { unique: true });
 const WhatsappChatLabel = mongoose.model('WhatsappChatLabel', WhatsappChatLabelSchema);
 
+const WhatsappContactMetaSchema = new mongoose.Schema({
+    instanceName: { type: String, required: true, index: true },
+    remoteJid: { type: String, required: true },
+    realPhone: { type: String, default: '' },
+    displayName: { type: String, default: '' },
+    updatedAt: { type: String, default: () => new Date().toISOString() }
+});
+WhatsappContactMetaSchema.index({ instanceName: 1, remoteJid: 1 }, { unique: true });
+const WhatsappContactMeta = mongoose.model('WhatsappContactMeta', WhatsappContactMetaSchema);
+
+const INVALID_PERSON_NAMES = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato', 'você', 'voce', 'you'];
+function isValidPersonName(val) {
+    const s = String(val || '').trim();
+    return Boolean(s && !/^\d+$/.test(s) && !/[∙•·]/.test(s) && !/^\+?\d[\d\s().-]*$/.test(s) && !INVALID_PERSON_NAMES.includes(s.toLowerCase()));
+}
+
 const UserSettingsSchema = new mongoose.Schema({
     userId: { type: String, required: true, unique: true },
     pixKey: { type: String, default: '' },
@@ -904,6 +920,32 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
                     { upsert: true }
                 );
             }
+        } else if (event.includes('messages') && instanceName) {
+            const msgList = Array.isArray(data) ? data : (Array.isArray(data?.messages) ? data.messages : [data]);
+            for (const m of msgList) {
+                const key = m?.key || {};
+                const jid = String(key.remoteJid || '').trim();
+                if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
+
+                const alt = String(key.remoteJidAlt || key.senderPn || '').trim();
+                const realPhone = (alt && !alt.endsWith('@lid'))
+                    ? normalizePhone(alt)
+                    : (jid.endsWith('@s.whatsapp.net') ? normalizePhone(jid) : '');
+                const pushName = !key.fromMe ? String(m?.pushName || '').trim() : '';
+                const validName = isValidPersonName(pushName) ? pushName : '';
+
+                if (!realPhone && !validName) continue;
+
+                const setFields = { updatedAt: new Date().toISOString() };
+                if (realPhone) setFields.realPhone = realPhone;
+                if (validName) setFields.displayName = validName;
+
+                await WhatsappContactMeta.updateOne(
+                    { instanceName, remoteJid: jid },
+                    { $set: setFields },
+                    { upsert: true }
+                );
+            }
         }
         res.json({ received: true });
     } catch (e) {
@@ -1157,11 +1199,22 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             });
         }
 
-        const invalidNames = ['cliente', 'desconhecido', 'não informado', 'nao informado', 'usuário', 'usuario', 'contato', 'você', 'voce', 'you'];
-        const isValidName = (val) => {
-            const s = String(val || '').trim();
-            return Boolean(s && !/^\d+$/.test(s) && !/[∙•·]/.test(s) && !/^\+?\d[\d\s().-]*$/.test(s) && !invalidNames.includes(s.toLowerCase()));
-        };
+        const contactMetas = await WhatsappContactMeta.find({ instanceName: instance.instanceName });
+        const metaPhoneByJid = new Map();
+        const metaNameByJid = new Map();
+        const metaNameByPhone = new Map();
+        contactMetas.forEach(meta => {
+            if (meta.remoteJid && meta.realPhone) {
+                metaPhoneByJid.set(meta.remoteJid, meta.realPhone);
+            }
+            if (meta.displayName && isValidPersonName(meta.displayName)) {
+                if (meta.remoteJid) metaNameByJid.set(meta.remoteJid, meta.displayName);
+                if (meta.realPhone && meta.realPhone.length >= 8) {
+                    metaNameByPhone.set(meta.realPhone, meta.displayName);
+                    metaNameByPhone.set(meta.realPhone.slice(-8), meta.displayName);
+                }
+            }
+        });
 
         let createdCount = 0;
         let chatsWithLabels = 0;
@@ -1172,52 +1225,79 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             const chunk = directChats.slice(i, i + 8);
             const resolvedChunk = await Promise.all(chunk.map(async (chat) => {
                 const jid = chat.remoteJid || chat.id;
-                const phone = normalizePhone(chat.phoneNumber || chat.remoteJidAlt || phoneByJid.get(jid) || jid);
+                const lastMsgAlt = chat.lastMessage?.key?.remoteJidAlt || chat.lastMessage?.key?.senderPn || '';
+                const phone = normalizePhone(
+                    chat.phoneNumber
+                    || chat.remoteJidAlt
+                    || (lastMsgAlt && !lastMsgAlt.endsWith('@lid') ? lastMsgAlt : '')
+                    || metaPhoneByJid.get(jid)
+                    || phoneByJid.get(jid)
+                    || jid
+                );
                 const lastMsgPush = !chat.lastMessage?.key?.fromMe ? chat.lastMessage?.pushName : '';
                 const rawCandidates = [
                     savedNameByJid.get(jid),
                     savedNameByJid.get(phone),
+                    metaNameByJid.get(jid),
                     chat.name,
                     chat.pushName,
                     lastMsgPush,
                     contactNameByJid.get(jid),
-                    contactNameByJid.get(phone)
+                    contactNameByJid.get(phone),
+                    phone.length >= 8 ? metaNameByPhone.get(phone.slice(-8)) : ''
                 ];
                 let resolvedPhone = phone;
-                let resolvedName = String(rawCandidates.find(isValidName) || '').trim();
+                let resolvedName = String(rawCandidates.find(isValidPersonName) || '').trim();
                 const chatLabels = resolveChatLabels(chat);
+                const needRealPhone = String(jid).endsWith('@lid') && !metaPhoneByJid.has(jid) && !(lastMsgAlt && !lastMsgAlt.endsWith('@lid'));
 
-                if (!isValidName(resolvedName) || String(jid).endsWith('@lid')) {
+                if (!isValidPersonName(resolvedName) || needRealPhone) {
                     const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
                         method: 'POST',
                         body: { where: { key: { remoteJid: jid } }, limit: 6 }
                     }).catch(() => []);
                     const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
+                    let discoveredPhone = '';
+                    let discoveredName = '';
                     for (const m of rawMsgs) {
                         const alt = m?.key?.remoteJidAlt || m?.key?.senderPn || '';
                         if (alt && !alt.endsWith('@lid')) {
-                            resolvedPhone = normalizePhone(alt);
+                            discoveredPhone = normalizePhone(alt);
+                            resolvedPhone = discoveredPhone;
                         }
-                        if (!isValidName(resolvedName) && !m?.key?.fromMe && isValidName(m?.pushName)) {
-                            resolvedName = String(m.pushName).trim();
+                        if (!isValidPersonName(resolvedName) && !m?.key?.fromMe && isValidPersonName(m?.pushName)) {
+                            discoveredName = String(m.pushName).trim();
+                            resolvedName = discoveredName;
                         }
-                        if (isValidName(resolvedName) && !String(jid).endsWith('@lid')) break;
+                        if (isValidPersonName(resolvedName) && !needRealPhone) break;
+                    }
+                    if (discoveredPhone || discoveredName) {
+                        const cacheFields = { updatedAt: new Date().toISOString() };
+                        if (discoveredPhone) cacheFields.realPhone = discoveredPhone;
+                        if (discoveredName) cacheFields.displayName = discoveredName;
+                        await WhatsappContactMeta.updateOne(
+                            { instanceName: instance.instanceName, remoteJid: jid },
+                            { $set: cacheFields },
+                            { upsert: true }
+                        ).catch(() => {});
                     }
                 }
 
-                if (!isValidName(resolvedName) && resolvedPhone) {
+                if (!isValidPersonName(resolvedName) && resolvedPhone) {
                     const byResolvedPhone = [
                         savedNameByJid.get(resolvedPhone),
                         contactNameByJid.get(resolvedPhone),
+                        metaNameByPhone.get(resolvedPhone),
+                        resolvedPhone.length >= 8 ? metaNameByPhone.get(resolvedPhone.slice(-8)) : '',
                         resolvedPhone.length >= 8 ? existingCustomerNameByPhone.get(resolvedPhone.slice(-8)) : ''
-                    ].find(isValidName);
+                    ].find(isValidPersonName);
                     if (byResolvedPhone) {
                         resolvedName = String(byResolvedPhone).trim();
                     }
                 }
 
                 return {
-                    cleanName: isValidName(resolvedName) ? resolvedName : '',
+                    cleanName: isValidPersonName(resolvedName) ? resolvedName : '',
                     resolvedPhone,
                     chatLabels
                 };
@@ -1345,10 +1425,11 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             return res.status(400).json({ error: 'Conecte seu WhatsApp primeiro para buscar as contas nas conversas.' });
         }
 
-        const [accDoc, custDoc, chatsRes] = await Promise.all([
+        const [accDoc, custDoc, chatsRes, contactMetas] = await Promise.all([
             Accounts.findOne({ userId: req.userId }),
             Customers.findOne({ userId: req.userId }),
-            evolutionRequest(`/chat/findChats/${instance.instanceName}`, { method: 'POST', body: {} }).catch(() => [])
+            evolutionRequest(`/chat/findChats/${instance.instanceName}`, { method: 'POST', body: {} }).catch(() => []),
+            WhatsappContactMeta.find({ instanceName: instance.instanceName })
         ]);
 
         const accountsList = Array.isArray(accDoc?.data) ? accDoc.data : [];
@@ -1401,9 +1482,15 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
         const jidByPhoneSuffix = new Map();
         chats.forEach(c => {
             const jid = c.remoteJid || c.id || '';
-            const p = normalizePhone(c.phoneNumber || c.remoteJidAlt || jid);
+            const lastMsgAlt = c.lastMessage?.key?.remoteJidAlt || c.lastMessage?.key?.senderPn || '';
+            const p = normalizePhone(c.phoneNumber || c.remoteJidAlt || (lastMsgAlt && !lastMsgAlt.endsWith('@lid') ? lastMsgAlt : '') || jid);
             if (p.length >= 8 && (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid'))) {
                 jidByPhoneSuffix.set(p.slice(-8), jid);
+            }
+        });
+        contactMetas.forEach(meta => {
+            if (meta.remoteJid && meta.realPhone && meta.realPhone.length >= 8) {
+                jidByPhoneSuffix.set(meta.realPhone.slice(-8), meta.remoteJid);
             }
         });
 
