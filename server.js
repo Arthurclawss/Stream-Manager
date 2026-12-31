@@ -1252,10 +1252,40 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             return res.json({ success: true, matchedCount: 0, customersChecked: 0, customers: [] });
         }
 
+        const normalizeLink = (val) => String(val || '')
+            .trim()
+            .toLowerCase()
+            .replace(/^https?:\/\//, '')
+            .replace(/^www\./, '')
+            .replace(/\/+$/, '');
+
         const accountByEmail = new Map();
+        const accountByHandle = new Map();
+        const accountByCpf = new Map();
+        const accountByLink = new Map();
+        const accountRawEntries = [];
+
         accountsList.forEach(acc => {
-            const em = String(acc.email || '').trim().toLowerCase();
-            if (em) accountByEmail.set(em, acc);
+            const raw = String(acc.email || '').trim();
+            if (!raw) return;
+            const rawLower = raw.toLowerCase();
+            accountRawEntries.push({ rawLower, acc });
+
+            if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawLower)) {
+                accountByEmail.set(rawLower, acc);
+            } else if (rawLower.startsWith('@') && rawLower.length >= 3) {
+                accountByHandle.set(rawLower, acc);
+            }
+
+            const digits = raw.replace(/\D/g, '');
+            if (digits.length === 11 && /^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$/.test(raw)) {
+                accountByCpf.set(digits, acc);
+            }
+
+            if (/^(https?:\/\/|www\.)/i.test(raw) || /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/\S+/.test(raw)) {
+                const normLink = normalizeLink(raw);
+                if (normLink) accountByLink.set(normLink, acc);
+            }
         });
 
         const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
@@ -1269,6 +1299,9 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
         });
 
         const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+        const handleRegex = /(?:^|[\s:;(\["'])(@[a-zA-Z0-9._-]{2,})/g;
+        const cpfRegex = /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g;
+        const linkRegex = /(?:https?:\/\/|www\.)[^\s<>"']+|(?<![a-zA-Z0-9@._-])[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s<>"']*/gi;
         const targetCustomers = customersList.filter(c => normalizePhone(c.phone).length >= 8);
         let matchedCount = 0;
 
@@ -1287,6 +1320,12 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                 const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
                 const foundAccounts = [];
                 const seenAccIds = new Set();
+                const addMatchedAccount = (acc) => {
+                    if (acc && !seenAccIds.has(String(acc.id))) {
+                        seenAccIds.add(String(acc.id));
+                        foundAccounts.push(acc);
+                    }
+                };
 
                 rawMsgs.forEach(m => {
                     const msg = m?.message || {};
@@ -1295,12 +1334,32 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                         || msg.imageMessage?.caption
                         || msg.documentMessage?.caption
                         || '';
+                    if (!text) return;
+
+                    // 1. E-mail
                     const emails = text.match(emailRegex) || [];
-                    emails.forEach(em => {
-                        const acc = accountByEmail.get(em.toLowerCase());
-                        if (acc && !seenAccIds.has(String(acc.id))) {
-                            seenAccIds.add(String(acc.id));
-                            foundAccounts.push(acc);
+                    emails.forEach(em => addMatchedAccount(accountByEmail.get(em.toLowerCase())));
+
+                    // 2. Arroba (@handle)
+                    let handleMatch;
+                    handleRegex.lastIndex = 0;
+                    while ((handleMatch = handleRegex.exec(text)) !== null) {
+                        addMatchedAccount(accountByHandle.get(handleMatch[1].toLowerCase()));
+                    }
+
+                    // 3. CPF
+                    const cpfs = text.match(cpfRegex) || [];
+                    cpfs.forEach(cpf => addMatchedAccount(accountByCpf.get(cpf.replace(/\D/g, ''))));
+
+                    // 4. Link / URL
+                    const links = text.match(linkRegex) || [];
+                    links.forEach(lnk => addMatchedAccount(accountByLink.get(normalizeLink(lnk))));
+
+                    // 5. Fallback para outros identificadores exatos no texto
+                    const textLower = text.toLowerCase();
+                    accountRawEntries.forEach(({ rawLower, acc }) => {
+                        if (rawLower.length >= 5 && !seenAccIds.has(String(acc.id)) && textLower.includes(rawLower)) {
+                            addMatchedAccount(acc);
                         }
                     });
                 });
