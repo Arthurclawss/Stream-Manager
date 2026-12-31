@@ -888,8 +888,9 @@ app.get('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
 // 6. Sync recent WhatsApp chats and extract customer contracts via Gemini (supports WhatsApp Business labels & saved contacts)
 app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
     try {
-        const { instanceId, labelFilter, savedOnly, offset = 0 } = req.body || {};
+        const { instanceId, labelFilter, savedOnly, labeledOnly, offset = 0 } = req.body || {};
         const cleanLabelFilter = String(labelFilter || '').trim().toLowerCase();
+        const requireLabels = Boolean(labeledOnly) || Boolean(cleanLabelFilter);
         const startOffset = Math.max(0, parseInt(offset, 10) || 0);
         const batchSize = 15;
 
@@ -1038,19 +1039,15 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             return true;
         });
 
-        const labeledCandidates = baseCandidates.filter(c => {
-            const labels = resolveChatLabels(c);
-            if (labels.length === 0) return false;
-            if (cleanLabelFilter) {
-                return labels.some(l => l.toLowerCase().includes(cleanLabelFilter));
-            }
-            return true;
-        });
-
-        // If Evolution API findChats didn't expose chat.labels and no labelFilter was specified,
-        // fall back to recent chats so the user doesn't get 0/0.
-        const filteredChats = (labeledCandidates.length > 0 || cleanLabelFilter)
-            ? labeledCandidates
+        const filteredChats = requireLabels
+            ? baseCandidates.filter(c => {
+                const labels = resolveChatLabels(c);
+                if (labels.length === 0) return false;
+                if (cleanLabelFilter) {
+                    return labels.some(l => l.toLowerCase().includes(cleanLabelFilter));
+                }
+                return true;
+            })
             : baseCandidates;
 
         const todayIso = new Date().toISOString().slice(0, 10);

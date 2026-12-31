@@ -79,6 +79,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnWaConnect = document.getElementById('btn-wa-connect');
     const waInstancesList = document.getElementById('wa-instances-list');
     const waSavedOnly = document.getElementById('wa-saved-only');
+    const waLabeledOnly = document.getElementById('wa-labeled-only');
     const waLabelFilter = document.getElementById('wa-label-filter');
     const btnWaResetOffset = document.getElementById('btn-wa-reset-offset');
     const btnWaApproveAll = document.getElementById('btn-wa-approve-all');
@@ -2202,6 +2203,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (waSavedOnly) {
             waSavedOnly.addEventListener('change', () => { waSyncOffset = 0; });
         }
+        if (waLabeledOnly) {
+            waLabeledOnly.addEventListener('change', () => { waSyncOffset = 0; });
+        }
         if (waLabelFilter) {
             waLabelFilter.addEventListener('input', () => { waSyncOffset = 0; });
         }
@@ -2410,6 +2414,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         instanceId,
                         labelFilter: waLabelFilter ? waLabelFilter.value.trim() : '',
                         savedOnly: waSavedOnly ? waSavedOnly.checked : false,
+                        labeledOnly: waLabeledOnly ? waLabeledOnly.checked : false,
                         offset: currentOffset
                     })
                 });
