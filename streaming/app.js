@@ -2387,6 +2387,7 @@ document.addEventListener('DOMContentLoaded', () => {
         let totalWithMsgs = 0;
         let totalAvailable = 0;
         let webhookWarning = '';
+        let syncReport = '';
 
         try {
             while (!waSyncStopRequested) {
@@ -2417,6 +2418,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 totalAdded += (data.added || 0);
                 webhookWarning = data.webhookWarning || webhookWarning;
+                if (data.labelSync) {
+                    const { apiLabels, edits, links } = data.labelSync;
+                    syncReport = `Catálogo da Evolution: ${apiLabels.join(', ') || 'vazio'}.\nAtualizações recebidas por webhook no primeiro lote: ${edits} etiquetas e ${links} conversas.`;
+                }
                 totalChecked += (data.chatsChecked || 0);
                 totalWithMsgs += (data.chatsWithMessages || 0);
                 totalAvailable = data.totalChats || totalChecked;
@@ -2433,7 +2438,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     const summary = `${prefix}: ${totalChecked} de ${totalAvailable} conversas verificadas (${totalWithMsgs} com mensagens/etiquetas), ${totalAdded} nova(s) sugestão(ões).`;
                     const catalog = data.knownLabels && `Etiquetas conhecidas: ${data.knownLabels.join(', ') || 'nenhuma'}.`;
                     const linked = data.associatedLabels && `Etiquetas com conversas identificadas: ${data.associatedLabels.join(', ') || 'nenhuma'}.`;
-                    alert([summary, catalog, linked, webhookWarning].filter(Boolean).join('\n'));
+                    alert([summary, syncReport, catalog, linked, webhookWarning].filter(Boolean).join('\n'));
                     break;
                 }
 

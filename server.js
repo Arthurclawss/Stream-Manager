@@ -136,6 +136,7 @@ const labelDefinitionSchema = new mongoose.Schema({
     instanceName: { type: String, required: true },
     labelId: { type: String, required: true },
     name: String,
+    receivedAt: String,
     deleted: Boolean
 });
 labelDefinitionSchema.index({ instanceName: 1, labelId: 1 }, { unique: true });
@@ -918,7 +919,7 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
                 if (label?.id == null || (!label.deleted && !label.name?.trim())) continue;
                 await WhatsappLabelDefinition.updateOne(
                     { instanceName, labelId: String(label.id) },
-                    { $set: { name: label.name || '', deleted: Boolean(label.deleted) } },
+                    { $set: { name: label.name || '', deleted: Boolean(label.deleted), receivedAt: new Date().toISOString() } },
                     { upsert: true }
                 );
             }
@@ -1013,6 +1014,32 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 : 'Nenhuma sessão conectada disponível para esta extração. Confira o status do WhatsApp.' });
         }
 
+        if (startOffset === 0) {
+            const host = req.headers.host;
+            const proto = req.headers['x-forwarded-proto'] || 'https';
+            const webhookUrl = process.env.APP_BASE_URL
+                ? `${process.env.APP_BASE_URL.replace(/\/+$/, '')}/api/whatsapp/webhook`
+                : (host ? `${proto}://${host}/api/whatsapp/webhook` : '');
+            if (webhookUrl) {
+                const secret = process.env.EVOLUTION_WEBHOOK_SECRET || '';
+                const fullWebhookUrl = secret ? `${webhookUrl}?secret=${encodeURIComponent(secret)}` : webhookUrl;
+                await evolutionRequest(`/webhook/set/${instance.instanceName}`, {
+                    method: 'POST',
+                    body: {
+                        webhook: {
+                            enabled: true,
+                            url: fullWebhookUrl,
+                            webhookByEvents: false,
+                            webhookBase64: false,
+                            events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
+                        }
+                    }
+                }).catch(() => {
+                    webhookWarning = 'Não foi possível confirmar o recebimento de novas alterações de etiquetas. Tente extrair novamente com a sessão atual.';
+                });
+            }
+        }
+        const syncStarted = new Date().toISOString();
         let labelsRes;
         if (startOffset === 0) {
             try {
@@ -1027,10 +1054,10 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             body: {}
         });
         const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
-        labelsRes ??= await evolutionRequest(`/label/findLabels/${instance.instanceName}`);
-        const rawLabels = Array.isArray(labelsRes) ? labelsRes : (labelsRes?.labels || []);
+
         const labelNameById = new Map();
-        rawLabels.forEach(lb => {
+        const readLabels = result => Array.isArray(result) ? result : (result?.labels || []);
+        readLabels(labelsRes).forEach(lb => {
             if (lb?.id != null && lb?.name) {
                 labelNameById.set(String(lb.id), String(lb.name));
             }
@@ -1081,35 +1108,18 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
         });
 
-        if (startOffset === 0) {
-            const host = req.headers.host;
-            const proto = req.headers['x-forwarded-proto'] || 'https';
-            const webhookUrl = process.env.APP_BASE_URL
-                ? `${process.env.APP_BASE_URL.replace(/\/+$/, '')}/api/whatsapp/webhook`
-                : (host ? `${proto}://${host}/api/whatsapp/webhook` : '');
-            if (webhookUrl) {
-                const secret = process.env.EVOLUTION_WEBHOOK_SECRET || '';
-                const fullWebhookUrl = secret ? `${webhookUrl}?secret=${encodeURIComponent(secret)}` : webhookUrl;
-                await evolutionRequest(`/webhook/set/${instance.instanceName}`, {
-                    method: 'POST',
-                    body: {
-                        webhook: {
-                            enabled: true,
-                            url: fullWebhookUrl,
-                            webhookByEvents: false,
-                            webhookBase64: false,
-                            events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
-                        }
-                    }
-                }).catch(() => {
-                    webhookWarning = 'Não foi possível confirmar o recebimento de novas alterações de etiquetas. Tente extrair novamente com a sessão atual.';
-                });
-            }
+        // Label writes can finish after syncLabels has returned its snapshot.
+        const latest = await evolutionRequest(`/label/findLabels/${instance.instanceName}`);
+        for (const label of readLabels(latest)) {
+            if (label?.id != null && label.name) labelNameById.set(String(label.id), label.name);
         }
+        const apiLabels = [...new Set(labelNameById.values())];
         const storedChatLabels = await WhatsappChatLabel.find({ instanceName: instance.instanceName });
         const editedLabels = await WhatsappLabelDefinition.find({ instanceName: instance.instanceName }).lean();
         for (const label of editedLabels) {
-            labelNameById.set(label.labelId, label.deleted ? '' : label.name);
+            if (!labelNameById.has(label.labelId) || label.receivedAt >= syncStarted) {
+                labelNameById.set(label.labelId, label.deleted ? '' : label.name);
+            }
         }
         const hasLabelData = c => (Array.isArray(c.labels) && c.labels.length > 0) || (Array.isArray(c.labelIds) && c.labelIds.length > 0);
         if (storedChatLabels.length === 0 && !chats.some(hasLabelData) && !contactsList.some(hasLabelData) && startOffset === 0) {
@@ -1399,6 +1409,11 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             success: true,
             added: createdCount,
             webhookWarning,
+            labelSync: startOffset === 0 ? {
+                apiLabels,
+                edits: editedLabels.filter(label => label.receivedAt >= syncStarted).length,
+                links: storedChatLabels.filter(chat => chat.updatedAt >= syncStarted).length
+            } : null,
             knownLabels: [...new Set([...labelNameById.values()].filter(Boolean))],
             associatedLabels: [...new Set(baseCandidates.flatMap(resolveChatLabels))],
             chatsChecked: directChats.length,
