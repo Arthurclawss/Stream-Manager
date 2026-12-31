@@ -769,10 +769,13 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
             await evolutionRequest(`/webhook/set/${instanceName}`, {
                 method: 'POST',
                 body: {
-                    enabled: true,
-                    url: fullWebhookUrl,
-                    webhookByEvents: false,
-                    events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
+                    webhook: {
+                        enabled: true,
+                        url: fullWebhookUrl,
+                        webhookByEvents: false,
+                        webhookBase64: false,
+                        events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
+                    }
                 }
             }).catch(err => console.warn('Webhook set warning:', err.message));
         }
@@ -871,8 +874,9 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
                 }
             );
         } else if (event.includes('labels') && instanceName) {
-            const assocList = Array.isArray(data) ? data : [data];
-            for (const item of assocList) {
+            const rawList = Array.isArray(data) ? data : (Array.isArray(data?.associations) ? data.associations : [data]);
+            for (const rawItem of rawList) {
+                const item = rawItem?.association || rawItem;
                 const jid = item?.chatId || item?.remoteJid || item?.key?.remoteJid || '';
                 const labelId = item?.labelId || item?.id || '';
                 const type = item?.type || '';
@@ -985,6 +989,29 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         });
 
         const storedChatLabels = await WhatsappChatLabel.find({ instanceName: instance.instanceName });
+        if (storedChatLabels.length === 0) {
+            const host = req.headers.host;
+            const proto = req.headers['x-forwarded-proto'] || 'https';
+            const webhookUrl = process.env.APP_BASE_URL
+                ? `${process.env.APP_BASE_URL.replace(/\/+$/, '')}/api/whatsapp/webhook`
+                : (host ? `${proto}://${host}/api/whatsapp/webhook` : '');
+            if (webhookUrl) {
+                const secret = process.env.EVOLUTION_WEBHOOK_SECRET || '';
+                const fullWebhookUrl = secret ? `${webhookUrl}?secret=${encodeURIComponent(secret)}` : webhookUrl;
+                await evolutionRequest(`/webhook/set/${instance.instanceName}`, {
+                    method: 'POST',
+                    body: {
+                        webhook: {
+                            enabled: true,
+                            url: fullWebhookUrl,
+                            webhookByEvents: false,
+                            webhookBase64: false,
+                            events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
+                        }
+                    }
+                }).catch(() => {});
+            }
+        }
         const storedLabelsByKey = new Map();
         const addStoredLabels = (key, labels) => {
             if (!key || !Array.isArray(labels) || labels.length === 0) return;
