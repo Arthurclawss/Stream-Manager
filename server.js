@@ -105,6 +105,7 @@ const WhatsappInstanceSchema = new mongoose.Schema({
     qrCode: { type: String, default: '' },
     dailySentCount: { type: Number, default: 0 },
     dailySentDate: { type: String, default: '' },
+    createdAt: { type: String, default: () => new Date().toISOString() },
     updatedAt: { type: String, default: () => new Date().toISOString() }
 });
 const WhatsappInstance = mongoose.model('WhatsappInstance', WhatsappInstanceSchema);
@@ -161,6 +162,8 @@ function isValidPersonName(val) {
 const UserSettingsSchema = new mongoose.Schema({
     userId: { type: String, required: true, unique: true },
     pixKey: { type: String, default: '' },
+    evolutionApiUrl: { type: String, default: '' },
+    evolutionApiKey: { type: String, default: '' },
     updatedAt: { type: String, default: () => new Date().toISOString() }
 });
 const UserSettings = mongoose.model('UserSettings', UserSettingsSchema);
@@ -472,13 +475,30 @@ app.patch('/api/notifications/:id/read', requireAuth, async (req, res) => {
 function getEvolutionConfig() {
     const baseUrl = (process.env.EVOLUTION_API_URL || '').replace(/\/+$/, '');
     const apiKey = process.env.EVOLUTION_API_KEY || '';
-    return { baseUrl, apiKey, isConfigured: Boolean(baseUrl && apiKey) };
+    return { baseUrl, apiKey, isConfigured: Boolean(baseUrl && apiKey), isCustom: false };
 }
 
-async function evolutionRequest(path, { method = 'GET', body } = {}) {
-    const { baseUrl, apiKey, isConfigured } = getEvolutionConfig();
+async function getEvolutionConfigForUser(userId) {
+    const globalCfg = getEvolutionConfig();
+    if (!userId) return globalCfg;
+    try {
+        const settings = await UserSettings.findOne({ userId }).lean();
+        const customUrl = String(settings?.evolutionApiUrl || '').trim().replace(/\/+$/, '');
+        const customKey = String(settings?.evolutionApiKey || '').trim();
+        if (customUrl && customKey) {
+            return { baseUrl: customUrl, apiKey: customKey, isConfigured: true, isCustom: true };
+        }
+    } catch {
+        // Fallback to global env config
+    }
+    return globalCfg;
+}
+
+async function evolutionRequest(path, { method = 'GET', body, config, userId } = {}) {
+    const resolved = config || (userId ? await getEvolutionConfigForUser(userId) : getEvolutionConfig());
+    const { baseUrl, apiKey, isConfigured } = resolved;
     if (!isConfigured) {
-        const err = new Error('Integração WhatsApp não configurada (EVOLUTION_API_URL / EVOLUTION_API_KEY ausentes).');
+        const err = new Error('Integração WhatsApp não configurada (configure seu servidor/IP da Evolution API ou EVOLUTION_API_URL / EVOLUTION_API_KEY no servidor).');
         err.statusCode = 503;
         throw err;
     }
@@ -679,16 +699,32 @@ function extractSubscriptionsFromLabels(chatLabels, todayIso) {
     });
 }
 
-async function refreshInstanceState(instance) {
-    if (!getEvolutionConfig().isConfigured || !instance?.instanceName) return instance;
+async function refreshInstanceState(instance, evoConfig = null) {
+    const cfg = evoConfig || await getEvolutionConfigForUser(instance?.userId);
+    if (!cfg.isConfigured || !instance?.instanceName) return instance;
     try {
-        const stateRes = await evolutionRequest(`/instance/connectionState/${instance.instanceName}`);
+        const stateRes = await evolutionRequest(`/instance/connectionState/${instance.instanceName}`, { config: cfg });
         const state = stateRes?.instance?.state || stateRes?.state;
         if (!['open', 'connecting', 'close', 'closed', 'disconnected'].includes(state)) return instance;
         const mapped = state === 'open' ? 'connected' : (state === 'connecting' ? 'connecting' : 'disconnected');
+        let changed = false;
         if (mapped !== instance.status) {
             instance.status = mapped;
             if (mapped === 'connected') instance.qrCode = '';
+            changed = true;
+        }
+        if (mapped === 'connected' && !instance.phoneNumber) {
+            const infoRes = await evolutionRequest(`/instance/fetchInstances?instanceName=${encodeURIComponent(instance.instanceName)}`, { config: cfg }).catch(() => null);
+            const infoList = Array.isArray(infoRes) ? infoRes : (infoRes ? [infoRes] : []);
+            const match = infoList.find(item => (item?.name || item?.instance?.instanceName) === instance.instanceName) || infoList[0];
+            const ownerJid = match?.ownerJid || match?.instance?.owner || match?.number || '';
+            const phone = normalizePhone(ownerJid);
+            if (phone) {
+                instance.phoneNumber = phone;
+                changed = true;
+            }
+        }
+        if (changed) {
             instance.updatedAt = new Date().toISOString();
             await instance.save();
         }
@@ -701,19 +737,26 @@ async function refreshInstanceState(instance) {
 // 1. Get all WhatsApp instances & status for current user
 app.get('/api/whatsapp/status', requireAuth, async (req, res) => {
     try {
-        const { isConfigured } = getEvolutionConfig();
+        const evoConfig = await getEvolutionConfigForUser(req.userId);
+        const { isConfigured } = evoConfig;
         const instances = await WhatsappInstance.find({ userId: req.userId }).sort({ createdAt: 1, updatedAt: -1 });
         for (const inst of instances) {
             if (!inst.id) {
                 inst.id = crypto.randomUUID();
                 await inst.save();
             }
-            await refreshInstanceState(inst);
+            await refreshInstanceState(inst, evoConfig);
         }
 
         const primary = instances.find(i => i.status === 'connected') || instances[0];
         res.json({
             configured: isConfigured,
+            evolutionConfig: {
+                isCustom: evoConfig.isCustom,
+                baseUrl: evoConfig.isCustom ? evoConfig.baseUrl : '',
+                hasApiKey: Boolean(evoConfig.isCustom && evoConfig.apiKey),
+                serverDefaultConfigured: getEvolutionConfig().isConfigured
+            },
             status: primary ? primary.status : 'disconnected',
             phoneNumber: primary ? primary.phoneNumber : '',
             qrCode: primary && primary.status !== 'connected' ? primary.qrCode : '',
@@ -738,6 +781,7 @@ app.get('/api/whatsapp/status', requireAuth, async (req, res) => {
 app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
     const { instanceId, label, role } = req.body || {};
     try {
+        const evoConfig = await getEvolutionConfigForUser(req.userId);
         let instance = instanceId
             ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId })
             : null;
@@ -765,6 +809,7 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
         try {
             const created = await evolutionRequest('/instance/create', {
                 method: 'POST',
+                config: evoConfig,
                 body: {
                     instanceName,
                     qrcode: true,
@@ -782,7 +827,7 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
             });
             qrCode = created?.qrcode?.base64 || created?.base64 || '';
         } catch (createErr) {
-            const connected = await evolutionRequest(`/instance/connect/${instanceName}`);
+            const connected = await evolutionRequest(`/instance/connect/${instanceName}`, { config: evoConfig });
             qrCode = connected?.base64 || connected?.qrcode?.base64 || '';
             if (connected?.instance?.state === 'open') {
                 status = 'connected';
@@ -791,6 +836,7 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
 
         await evolutionRequest(`/settings/set/${instanceName}`, {
             method: 'POST',
+            config: evoConfig,
             body: {
                 rejectCall: false,
                 groupsIgnore: true,
@@ -806,6 +852,7 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
             const fullWebhookUrl = secret ? `${webhookUrl}?secret=${encodeURIComponent(secret)}` : webhookUrl;
             await evolutionRequest(`/webhook/set/${instanceName}`, {
                 method: 'POST',
+                config: evoConfig,
                 body: {
                     webhook: {
                         enabled: true,
@@ -832,6 +879,7 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
                 role: resolvedRole,
                 status,
                 qrCode,
+                createdAt: instance?.createdAt || new Date().toISOString(),
                 updatedAt: new Date().toISOString()
             },
             { upsert: true }
@@ -848,14 +896,15 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
 app.post('/api/whatsapp/disconnect', requireAuth, async (req, res) => {
     const { instanceId } = req.body || {};
     try {
+        const evoConfig = await getEvolutionConfigForUser(req.userId);
         const query = instanceId ? { id: instanceId, userId: req.userId } : { userId: req.userId };
         const instance = await WhatsappInstance.findOne(query);
         if (!instance) {
             return res.json({ success: true, status: 'disconnected' });
         }
 
-        if (getEvolutionConfig().isConfigured) {
-            await evolutionRequest(`/instance/logout/${instance.instanceName}`, { method: 'DELETE' }).catch(() => {});
+        if (evoConfig.isConfigured) {
+            await evolutionRequest(`/instance/logout/${instance.instanceName}`, { method: 'DELETE', config: evoConfig }).catch(() => {});
         }
         instance.status = 'disconnected';
         instance.qrCode = '';
@@ -872,13 +921,14 @@ app.post('/api/whatsapp/disconnect', requireAuth, async (req, res) => {
 // 3b. Remove a WhatsApp instance from user's list
 app.delete('/api/whatsapp/instances/:id', requireAuth, async (req, res) => {
     try {
+        const evoConfig = await getEvolutionConfigForUser(req.userId);
         const instance = await WhatsappInstance.findOne({ id: req.params.id, userId: req.userId });
         if (!instance) {
             return res.status(404).json({ error: 'Instância não encontrada.' });
         }
-        if (getEvolutionConfig().isConfigured) {
-            await evolutionRequest(`/instance/logout/${instance.instanceName}`, { method: 'DELETE' }).catch(() => {});
-            await evolutionRequest(`/instance/delete/${instance.instanceName}`, { method: 'DELETE' }).catch(() => {});
+        if (evoConfig.isConfigured) {
+            await evolutionRequest(`/instance/logout/${instance.instanceName}`, { method: 'DELETE', config: evoConfig }).catch(() => {});
+            await evolutionRequest(`/instance/delete/${instance.instanceName}`, { method: 'DELETE', config: evoConfig }).catch(() => {});
         }
         await WhatsappInstance.deleteOne({ id: instance.id, userId: req.userId });
         res.json({ success: true });
@@ -995,13 +1045,14 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         const startOffset = Math.max(0, parseInt(offset, 10) || 0);
         const batchSize = 15;
 
+        const evoConfig = await getEvolutionConfigForUser(req.userId);
         const instance = instanceId
             ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId })
             : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'main' })
                 || await WhatsappInstance.findOne({ userId: req.userId, status: 'connected' }));
 
         if (instance) {
-            await refreshInstanceState(instance);
+            await refreshInstanceState(instance, evoConfig);
         }
         let webhookWarning = '';
         if (startOffset === 0) {
@@ -1025,6 +1076,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 const fullWebhookUrl = secret ? `${webhookUrl}?secret=${encodeURIComponent(secret)}` : webhookUrl;
                 await evolutionRequest(`/webhook/set/${instance.instanceName}`, {
                     method: 'POST',
+                    config: evoConfig,
                     body: {
                         webhook: {
                             enabled: true,
@@ -1043,20 +1095,21 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         let labelsRes;
         if (startOffset === 0) {
             try {
-                labelsRes = await evolutionRequest(`/label/syncLabels/${instance.instanceName}`);
+                labelsRes = await evolutionRequest(`/label/syncLabels/${instance.instanceName}`, { config: evoConfig });
             } catch (err) {
                 if (err.statusCode !== 404 && err.statusCode !== 405) throw err;
-                labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`).catch(() => []);
+                labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`, { config: evoConfig }).catch(() => []);
                 webhookWarning = 'Foram consultadas as etiquetas armazenadas na Evolution API.';
             }
             if (!Array.isArray(labelsRes) && !(Array.isArray(labelsRes?.labels) && labelsRes.labels.length > 0)) {
-                labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`).catch(() => []);
+                labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`, { config: evoConfig }).catch(() => []);
             }
         } else {
-            labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`).catch(() => []);
+            labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`, { config: evoConfig }).catch(() => []);
         }
         const chatsRes = await evolutionRequest(`/chat/findChats/${instance.instanceName}`, {
             method: 'POST',
+            config: evoConfig,
             body: {}
         });
         const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
@@ -1071,6 +1124,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         const contactsRes = await evolutionRequest(`/chat/findContacts/${instance.instanceName}`, {
             method: 'POST',
+            config: evoConfig,
             body: {}
         });
         const contactsList = Array.isArray(contactsRes) ? contactsRes : (contactsRes?.contacts || []);
@@ -1128,7 +1182,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         });
 
         // Label writes can finish after syncLabels has returned its snapshot.
-        const latest = await evolutionRequest(`/label/findLabels/${instance.instanceName}`);
+        const latest = await evolutionRequest(`/label/findLabels/${instance.instanceName}`, { config: evoConfig });
         for (const label of readLabels(latest)) {
             if (label?.id != null && label.name) labelNameById.set(String(label.id), label.name);
         }
@@ -1350,6 +1404,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                     if (!picHit) {
                         const prof = await evolutionRequest(`/chat/fetchProfile/${instance.instanceName}`, {
                             method: 'POST',
+                            config: evoConfig,
                             body: { number: jid }
                         }).catch(() => null);
                         const profPicKey = extractPicKey(prof?.picture);
@@ -1374,6 +1429,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 if (!isValidPersonName(resolvedName) || needRealPhone) {
                     const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
                         method: 'POST',
+                        config: evoConfig,
                         body: { where: { key: { remoteJid: jid } }, limit: 6 }
                     }).catch(() => []);
                     const rawMsgs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
@@ -1555,20 +1611,24 @@ app.delete('/api/whatsapp/suggestions', requireAuth, async (req, res) => {
     }
 });
 
-// 7d. Match existing customers to registered accounts by scanning WhatsApp chat messages for account emails
+// 7d. Match existing customers to registered accounts by scanning WhatsApp chat messages for account emails (paginated)
 app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
     try {
-        const { instanceId } = req.body || {};
+        const { instanceId, offset = 0, limit = 8 } = req.body || {};
+        const startOffset = Math.max(0, parseInt(offset, 10) || 0);
+        const batchSize = Math.min(20, Math.max(1, parseInt(limit, 10) || 8));
+
+        const evoConfig = await getEvolutionConfigForUser(req.userId);
         let instance = null;
         if (instanceId) {
             instance = await WhatsappInstance.findOne({ id: instanceId, userId: req.userId });
-            if (instance) await refreshInstanceState(instance);
+            if (instance) await refreshInstanceState(instance, evoConfig);
         } else {
             const allInstances = await WhatsappInstance.find({ userId: req.userId });
             // Prefer 'main' (WhatsApp Principal) first, then any other instance
             allInstances.sort((a, b) => (a.role === 'main' ? -1 : 1) - (b.role === 'main' ? -1 : 1));
             for (const cand of allInstances) {
-                await refreshInstanceState(cand);
+                await refreshInstanceState(cand, evoConfig);
                 if (cand.status === 'connected') {
                     instance = cand;
                     break;
@@ -1582,7 +1642,7 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
         const [accDoc, custDoc, chatsRes, contactMetas] = await Promise.all([
             Accounts.findOne({ userId: req.userId }),
             Customers.findOne({ userId: req.userId }),
-            evolutionRequest(`/chat/findChats/${instance.instanceName}`, { method: 'POST', body: {} }).catch(() => []),
+            evolutionRequest(`/chat/findChats/${instance.instanceName}`, { method: 'POST', config: evoConfig, body: {} }).catch(() => []),
             WhatsappContactMeta.find({ instanceName: instance.instanceName })
         ]);
 
@@ -1593,7 +1653,20 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             return res.status(400).json({ error: 'Cadastre ou importe suas contas em "Contas e Telas" primeiro.' });
         }
         if (customersList.length === 0) {
-            return res.json({ success: true, matchedCount: 0, customersChecked: 0, customers: [] });
+            return res.json({
+                success: true,
+                matchedCount: 0,
+                customersChecked: 0,
+                totalCustomers: 0,
+                nextOffset: 0,
+                hasMore: false,
+                messagesScanned: 0,
+                chatsWithZeroMessages: 0,
+                apiErrors: 0,
+                lastApiError: '',
+                viaInstance: instance.label || instance.instanceName,
+                customers: []
+            });
         }
 
         const normalizeLink = (val) => String(val || '')
@@ -1602,6 +1675,11 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             .replace(/^https?:\/\//, '')
             .replace(/^www\./, '')
             .replace(/\/+$/, '');
+
+        const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+        const handleRegex = /(?:^|[\s:;(\["'.])(@[a-zA-Z0-9._-]{2,})/g;
+        const cpfRegex = /(?<!\d)\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?!\d)|(?<!\d)\d{11}(?!\d)/g;
+        const linkRegex = /(?:https?:\/\/|www\.)[^\s<>"']+|(?<![a-zA-Z0-9@._-])[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s<>"']*/gi;
 
         const accountByEmail = new Map();
         const accountByHandle = new Map();
@@ -1615,71 +1693,154 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             const rawLower = raw.toLowerCase();
             accountRawEntries.push({ rawLower, acc });
 
-            if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawLower)) {
-                accountByEmail.set(rawLower, acc);
-            } else {
+            // Extract emails even if acc.email contains notes like "email@gmail.com (Tela 1)"
+            const extractedEmails = rawLower.match(emailRegex) || [];
+            extractedEmails.forEach(em => {
+                if (!accountByEmail.has(em)) accountByEmail.set(em, acc);
+            });
+
+            if (extractedEmails.length === 0) {
                 const strippedHandle = rawLower.replace(/^[.\s]+/, '');
                 if (strippedHandle.startsWith('@') && strippedHandle.length >= 3) {
                     accountByHandle.set(strippedHandle, acc);
                 }
             }
 
-            const digits = raw.replace(/\D/g, '');
-            if (digits.length === 11) {
-                accountByCpf.set(digits, acc);
-            }
+            const extractedCpfs = raw.match(cpfRegex) || [];
+            extractedCpfs.forEach(cpf => {
+                const digits = cpf.replace(/\D/g, '');
+                if (digits.length === 11 && !accountByCpf.has(digits)) {
+                    accountByCpf.set(digits, acc);
+                }
+            });
 
-            if (/^(https?:\/\/|www\.)/i.test(raw) || /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/\S+/.test(raw)) {
-                const normLink = normalizeLink(raw);
-                if (normLink) accountByLink.set(normLink, acc);
-            }
+            const extractedLinks = raw.match(linkRegex) || [];
+            extractedLinks.forEach(lnk => {
+                const normLink = normalizeLink(lnk);
+                if (normLink && !accountByLink.has(normLink)) {
+                    accountByLink.set(normLink, acc);
+                }
+            });
         });
 
         const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
+        const jidByPhone = new Map();
         const jidByPhoneSuffix = new Map();
         chats.forEach(c => {
             const jid = c.remoteJid || c.id || '';
             const lastMsgAlt = c.lastMessage?.key?.remoteJidAlt || c.lastMessage?.key?.senderPn || '';
             const p = normalizePhone(c.phoneNumber || c.remoteJidAlt || (lastMsgAlt && !lastMsgAlt.endsWith('@lid') ? lastMsgAlt : '') || jid);
             if (p.length >= 8 && (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid'))) {
+                jidByPhone.set(p, jid);
                 jidByPhoneSuffix.set(p.slice(-8), jid);
             }
         });
         contactMetas.forEach(meta => {
             if (meta.remoteJid && meta.realPhone && meta.realPhone.length >= 8) {
+                jidByPhone.set(meta.realPhone, meta.remoteJid);
                 jidByPhoneSuffix.set(meta.realPhone.slice(-8), meta.remoteJid);
             }
         });
 
-        const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-        const handleRegex = /(?:^|[\s:;(\["'.])(@[a-zA-Z0-9._-]{2,})/g;
-        const cpfRegex = /(?<!\d)\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?!\d)|(?<!\d)\d{11}(?!\d)/g;
-        const linkRegex = /(?:https?:\/\/|www\.)[^\s<>"']+|(?<![a-zA-Z0-9@._-])[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s<>"']*/gi;
+        const buildCandidateJids = (rawPhone) => {
+            const candidates = [];
+            const fullPhone = rawPhone.length <= 11 ? `55${rawPhone}` : rawPhone;
+
+            const exactHit = jidByPhone.get(fullPhone) || jidByPhone.get(rawPhone);
+            if (exactHit) candidates.push(exactHit);
+
+            const suffixHit = jidByPhoneSuffix.get(rawPhone.slice(-8));
+            if (suffixHit) candidates.push(suffixHit);
+
+            if (rawPhone.length >= 14) {
+                candidates.push(`${rawPhone}@lid`);
+            } else {
+                candidates.push(`${fullPhone}@s.whatsapp.net`);
+                // Brazilian 9th-digit fallback (13 digits <-> 12 digits)
+                if (fullPhone.startsWith('55') && fullPhone.length === 13 && fullPhone[4] === '9') {
+                    candidates.push(`${fullPhone.slice(0, 4)}${fullPhone.slice(5)}@s.whatsapp.net`);
+                } else if (fullPhone.startsWith('55') && fullPhone.length === 12) {
+                    candidates.push(`${fullPhone.slice(0, 4)}9${fullPhone.slice(4)}@s.whatsapp.net`);
+                }
+            }
+            return Array.from(new Set(candidates));
+        };
+
+        const extractMessageText = (m) => {
+            const outer = m?.message || {};
+            const msg = outer.ephemeralMessage?.message
+                || outer.viewOnceMessage?.message
+                || outer.viewOnceMessageV2?.message
+                || outer.documentWithCaptionMessage?.message
+                || outer.editedMessage?.message?.protocolMessage?.editedMessage
+                || outer.protocolMessage?.editedMessage
+                || outer;
+            return msg.conversation
+                || msg.extendedTextMessage?.text
+                || msg.imageMessage?.caption
+                || msg.videoMessage?.caption
+                || msg.documentMessage?.caption
+                || '';
+        };
+
         const targetCustomers = customersList.filter(c => normalizePhone(c.phone).length >= 8);
+        const batchCustomers = targetCustomers.slice(startOffset, startOffset + batchSize);
+        const nextOffset = startOffset + batchCustomers.length;
+        const hasMore = nextOffset < targetCustomers.length;
+
         let matchedCount = 0;
         let messagesScanned = 0;
+        let chatsWithZeroMessages = 0;
+        const zeroMessageCustomers = [];
+        let unregisteredEmailsFound = 0;
+        let apiErrors = 0;
+        let lastApiError = '';
 
-        for (let i = 0; i < targetCustomers.length; i += 5) {
-            const chunk = targetCustomers.slice(i, i + 5);
+        const updatesByCustomerId = new Map();
+
+        // Scan current batch in parallel chunks of 4 to avoid overloading Evolution API
+        for (let i = 0; i < batchCustomers.length; i += 4) {
+            const chunk = batchCustomers.slice(i, i + 4);
             await Promise.all(chunk.map(async (cust) => {
                 const rawPhone = normalizePhone(cust.phone);
-                const fullPhone = rawPhone.length <= 11 ? `55${rawPhone}` : rawPhone;
-                const jid = jidByPhoneSuffix.get(rawPhone.slice(-8))
-                    || (rawPhone.length >= 14 ? `${rawPhone}@lid` : `${fullPhone}@s.whatsapp.net`);
+                const candidateJids = buildCandidateJids(rawPhone);
 
-                const rawMsgs = [];
-                const maxPages = 4;
-                for (let page = 1; page <= maxPages; page++) {
-                    const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
-                        method: 'POST',
-                        body: { where: { key: { remoteJid: jid } }, page, offset: 50 }
-                    }).catch(() => []);
-                    const pageRecs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
-                    if (pageRecs.length === 0) break;
-                    rawMsgs.push(...pageRecs);
-                    const totalPages = Number(msgsRes?.messages?.pages || 1);
-                    if (page >= totalPages || pageRecs.length < 50) break;
+                let rawMsgs = [];
+                for (const jid of candidateJids) {
+                    const jidMsgs = [];
+                    const maxPages = 4;
+                    for (let page = 1; page <= maxPages; page++) {
+                        try {
+                            const msgsRes = await evolutionRequest(`/chat/findMessages/${instance.instanceName}`, {
+                                method: 'POST',
+                                config: evoConfig,
+                                body: { where: { key: { remoteJid: jid } }, page, offset: 50, limit: 50 }
+                            });
+                            const pageRecs = Array.isArray(msgsRes) ? msgsRes : (msgsRes?.messages?.records || msgsRes?.records || []);
+                            if (pageRecs.length === 0) break;
+                            jidMsgs.push(...pageRecs);
+                            const totalPages = Number(msgsRes?.messages?.pages || 1);
+                            if (page >= totalPages || pageRecs.length < 50) break;
+                        } catch (err) {
+                            apiErrors++;
+                            lastApiError = err.message || 'Erro ao consultar mensagens na Evolution API';
+                            break;
+                        }
+                    }
+                    if (jidMsgs.length > 0) {
+                        rawMsgs = jidMsgs;
+                        break;
+                    }
                 }
+
+                if (rawMsgs.length === 0) {
+                    chatsWithZeroMessages++;
+                    if (zeroMessageCustomers.length < 10) {
+                        zeroMessageCustomers.push(cust.name || cust.phone || 'Sem nome');
+                    }
+                    return;
+                }
+
                 messagesScanned += rawMsgs.length;
                 const foundAccounts = [];
                 const seenAccIds = new Set();
@@ -1691,21 +1852,16 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                 };
 
                 rawMsgs.forEach(m => {
-                    const outer = m?.message || {};
-                    const msg = outer.ephemeralMessage?.message
-                        || outer.viewOnceMessage?.message
-                        || outer.viewOnceMessageV2?.message
-                        || outer;
-                    const text = msg.conversation
-                        || msg.extendedTextMessage?.text
-                        || msg.imageMessage?.caption
-                        || msg.documentMessage?.caption
-                        || '';
+                    const text = extractMessageText(m);
                     if (!text) return;
 
                     // 1. E-mail
                     const emails = text.match(emailRegex) || [];
-                    emails.forEach(em => addMatchedAccount(accountByEmail.get(em.toLowerCase())));
+                    emails.forEach(em => {
+                        const hit = accountByEmail.get(em.toLowerCase());
+                        if (hit) addMatchedAccount(hit);
+                        else unregisteredEmailsFound++;
+                    });
 
                     // 2. Arroba (@handle)
                     let handleMatch;
@@ -1731,7 +1887,21 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                     });
                 });
 
-                if (foundAccounts.length === 0) return;
+                if (foundAccounts.length > 0) {
+                    updatesByCustomerId.set(String(cust.id), foundAccounts);
+                }
+            }));
+        }
+
+        let latestCustomers = customersList;
+        if (updatesByCustomerId.size > 0) {
+            // Re-fetch latest Customers doc right before writing to reduce race conditions
+            const freshCustDoc = await Customers.findOne({ userId: req.userId });
+            latestCustomers = Array.isArray(freshCustDoc?.data) ? freshCustDoc.data : customersList;
+
+            latestCustomers.forEach(cust => {
+                const foundAccounts = updatesByCustomerId.get(String(cust.id));
+                if (!foundAccounts || foundAccounts.length === 0) return;
 
                 if (!Array.isArray(cust.subscriptions) || cust.subscriptions.length === 0) {
                     cust.subscriptions = [{
@@ -1750,7 +1920,6 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                     if (alreadyLinked) return;
 
                     const accPlat = String(acc.platform || '').toLowerCase();
-                    // Prefer an unlinked subscription matching the same platform, or any empty-account subscription
                     const matchingUnlinked = cust.subscriptions.find(s =>
                         !s.accountId && s.streamingService && (
                             s.streamingService.toLowerCase().includes(accPlat)
@@ -1780,24 +1949,32 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                     cust.accountId = firstSub.accountId;
                     if (!cust.streamingService) cust.streamingService = firstSub.streamingService;
                 }
-            }));
-        }
+            });
 
-        if (matchedCount > 0) {
-            await Customers.findOneAndUpdate(
-                { userId: req.userId },
-                { data: customersList },
-                { upsert: true }
-            );
+            if (matchedCount > 0) {
+                await Customers.findOneAndUpdate(
+                    { userId: req.userId },
+                    { data: latestCustomers },
+                    { upsert: true }
+                );
+            }
         }
 
         res.json({
             success: true,
             matchedCount,
-            customersChecked: targetCustomers.length,
+            customersChecked: batchCustomers.length,
+            totalCustomers: targetCustomers.length,
+            nextOffset,
+            hasMore,
             messagesScanned,
+            chatsWithZeroMessages,
+            zeroMessageCustomers,
+            unregisteredEmailsFound,
+            apiErrors,
+            lastApiError,
             viaInstance: instance.label || instance.instanceName,
-            customers: customersList
+            customers: matchedCount > 0 || !hasMore ? latestCustomers : undefined
         });
     } catch (e) {
         console.error('WhatsApp match-accounts error:', e);
@@ -1873,8 +2050,10 @@ app.post('/api/whatsapp/send-renewal', requireAuth, async (req, res) => {
             instance = available[0];
         }
 
+        const evoConfig = await getEvolutionConfigForUser(req.userId);
         await evolutionRequest(`/message/sendText/${instance.instanceName}`, {
             method: 'POST',
+            config: evoConfig,
             body: {
                 number: formattedNumber,
                 text: String(message).trim()
@@ -1924,11 +2103,15 @@ app.patch('/api/whatsapp/suggestions/:id', requireAuth, async (req, res) => {
     }
 });
 
-// 9. User Settings (Default Pix Key)
+// 9. User Settings (Default Pix Key & Per-User Evolution API IP/URL)
 app.get('/api/settings', requireAuth, async (req, res) => {
     try {
         const doc = await UserSettings.findOne({ userId: req.userId });
-        res.json({ pixKey: doc ? doc.pixKey : '' });
+        res.json({
+            pixKey: doc ? (doc.pixKey || '') : '',
+            evolutionApiUrl: doc ? (doc.evolutionApiUrl || '') : '',
+            hasEvolutionApiKey: Boolean(doc && doc.evolutionApiKey)
+        });
     } catch (e) {
         res.status(500).json({ error: 'Erro ao carregar configurações.' });
     }
@@ -1936,15 +2119,30 @@ app.get('/api/settings', requireAuth, async (req, res) => {
 
 app.post('/api/settings', requireAuth, async (req, res) => {
     try {
-        const pixKey = String(req.body?.pixKey || '').trim();
-        await UserSettings.findOneAndUpdate(
+        const updateFields = { updatedAt: new Date().toISOString() };
+        if (req.body?.pixKey !== undefined) {
+            updateFields.pixKey = String(req.body.pixKey || '').trim();
+        }
+        if (req.body?.evolutionApiUrl !== undefined) {
+            updateFields.evolutionApiUrl = String(req.body.evolutionApiUrl || '').trim().replace(/\/+$/, '');
+        }
+        if (req.body?.evolutionApiKey !== undefined) {
+            updateFields.evolutionApiKey = String(req.body.evolutionApiKey || '').trim();
+        }
+
+        const doc = await UserSettings.findOneAndUpdate(
             { userId: req.userId },
-            { pixKey, updatedAt: new Date().toISOString() },
-            { upsert: true }
+            { $set: updateFields },
+            { upsert: true, new: true }
         );
-        res.json({ success: true, pixKey });
+        res.json({
+            success: true,
+            pixKey: doc.pixKey || '',
+            evolutionApiUrl: doc.evolutionApiUrl || '',
+            hasEvolutionApiKey: Boolean(doc.evolutionApiKey)
+        });
     } catch (e) {
-        res.status(500).json({ error: 'Erro ao salvar chave Pix.' });
+        res.status(500).json({ error: 'Erro ao salvar configurações.' });
     }
 });
 

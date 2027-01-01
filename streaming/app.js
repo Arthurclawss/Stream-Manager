@@ -11,6 +11,10 @@ document.addEventListener('DOMContentLoaded', () => {
         window.location.href = '/login.html?redirect=' + encodeURIComponent(window.location.pathname);
         return;
     }
+    const userStorageSuffix = (username || 'default').trim().toLowerCase();
+    const LS_ACCOUNTS_KEY = `streaming_accounts_${userStorageSuffix}`;
+    const LS_CUSTOMERS_KEY = `streaming_customers_${userStorageSuffix}`;
+    const LS_FINANCE_KEY = `financadia_transactions_${userStorageSuffix}`;
 
     // --- Application State ---
     let accounts = [];
@@ -85,6 +89,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const waSuggestionsTableList = document.getElementById('wa-suggestions-table-list');
     const waSuggestionsEmpty = document.getElementById('wa-suggestions-empty');
     const waSuggestionsCount = document.getElementById('wa-suggestions-count');
+    const waEvoUrlInput = document.getElementById('wa-evo-url');
+    const waEvoKeyInput = document.getElementById('wa-evo-key');
+    const btnWaSaveEvo = document.getElementById('btn-wa-save-evo');
+    const btnWaClearEvo = document.getElementById('btn-wa-clear-evo');
+    const waEvoStatusBadge = document.getElementById('wa-evo-status-badge');
     let waInstances = [];
     let waPollTimer = null;
     let waSyncOffset = 0;
@@ -1279,7 +1288,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- Local Server and LocalStorage persistence ---
     // --- Local Server and LocalStorage persistence ---
     async function saveAccounts() {
-        localStorage.setItem('streaming_accounts', JSON.stringify(accounts));
+        localStorage.setItem(LS_ACCOUNTS_KEY, JSON.stringify(accounts));
         try {
             const response = await fetch('/api/streaming/accounts', {
                 method: 'POST',
@@ -1298,7 +1307,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function saveCustomers() {
-        localStorage.setItem('streaming_customers', JSON.stringify(customers));
+        localStorage.setItem(LS_CUSTOMERS_KEY, JSON.stringify(customers));
         try {
             const response = await fetch('/api/streaming/customers', {
                 method: 'POST',
@@ -1356,12 +1365,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error("Customers API failed");
             }
 
-            const localAccounts = JSON.parse(localStorage.getItem('streaming_accounts')) || [];
-            const localCustomers = JSON.parse(localStorage.getItem('streaming_customers')) || [];
+            const localAccounts = JSON.parse(localStorage.getItem(LS_ACCOUNTS_KEY)) || [];
+            const localCustomers = JSON.parse(localStorage.getItem(LS_CUSTOMERS_KEY)) || [];
 
-            // Auto-migration if local database files are empty and localStorage has existing data
+            // Auto-migration only from this user's own scoped localStorage cache
             if (dbAccounts.length === 0 && dbCustomers.length === 0 && (localAccounts.length > 0 || localCustomers.length > 0)) {
-                console.log("Migrating streaming accounts and customers from localStorage to local database server...");
+                console.log("Migrating streaming accounts and customers from user localStorage to server...");
                 accounts = localAccounts;
                 customers = localCustomers;
                 await saveAccounts();
@@ -1369,11 +1378,13 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 accounts = dbAccounts;
                 customers = dbCustomers;
+                localStorage.setItem(LS_ACCOUNTS_KEY, JSON.stringify(accounts));
+                localStorage.setItem(LS_CUSTOMERS_KEY, JSON.stringify(customers));
             }
         } catch (e) {
             console.warn("Server offline or error. Falling back to localStorage:", e);
-            accounts = JSON.parse(localStorage.getItem('streaming_accounts')) || [];
-            customers = JSON.parse(localStorage.getItem('streaming_customers')) || [];
+            accounts = JSON.parse(localStorage.getItem(LS_ACCOUNTS_KEY)) || [];
+            customers = JSON.parse(localStorage.getItem(LS_CUSTOMERS_KEY)) || [];
         }
         updateUI();
         renderNotificationsUI();
@@ -1893,17 +1904,18 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (res.ok) {
                 financeTransactions = await res.json();
+                localStorage.setItem(LS_FINANCE_KEY, JSON.stringify(financeTransactions));
             } else {
                 throw new Error('Finance API error');
             }
         } catch {
-            financeTransactions = JSON.parse(localStorage.getItem('financadia_transactions')) || [];
+            financeTransactions = JSON.parse(localStorage.getItem(LS_FINANCE_KEY)) || [];
         }
         renderFinanceTab();
     }
 
     async function saveFinanceTransactions() {
-        localStorage.setItem('financadia_transactions', JSON.stringify(financeTransactions));
+        localStorage.setItem(LS_FINANCE_KEY, JSON.stringify(financeTransactions));
         try {
             await fetch('/api/finance/transactions', {
                 method: 'POST',
@@ -2232,12 +2244,85 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert('Busca reiniciada! O próximo clique em "Extrair Clientes" começará das conversas mais recentes.');
             });
         }
+        if (btnWaSaveEvo) {
+            btnWaSaveEvo.addEventListener('click', async () => {
+                const evolutionApiUrl = String(waEvoUrlInput?.value || '').trim();
+                const evolutionApiKey = String(waEvoKeyInput?.value || '').trim();
+                if (!evolutionApiUrl) {
+                    alert('Informe a URL/IP da Evolution API (ou clique em "Usar Padrão").');
+                    return;
+                }
+                const payload = { evolutionApiUrl };
+                if (evolutionApiKey) payload.evolutionApiKey = evolutionApiKey;
+                try {
+                    btnWaSaveEvo.disabled = true;
+                    const res = await fetch('/api/settings', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${token}`
+                        },
+                        body: JSON.stringify(payload)
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Erro ao salvar servidor.');
+                    if (waEvoKeyInput) waEvoKeyInput.value = '';
+                    alert('Servidor Evolution API salvo para esta conta!');
+                    await loadWhatsappStatus();
+                } catch (err) {
+                    alert(err.message || 'Erro ao salvar servidor Evolution API.');
+                } finally {
+                    btnWaSaveEvo.disabled = false;
+                }
+            });
+        }
+        if (btnWaClearEvo) {
+            btnWaClearEvo.addEventListener('click', async () => {
+                try {
+                    btnWaClearEvo.disabled = true;
+                    const res = await fetch('/api/settings', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${token}`
+                        },
+                        body: JSON.stringify({ evolutionApiUrl: '', evolutionApiKey: '' })
+                    });
+                    if (!res.ok) throw new Error('Erro ao limpar configuração.');
+                    if (waEvoUrlInput) waEvoUrlInput.value = '';
+                    if (waEvoKeyInput) waEvoKeyInput.value = '';
+                    alert('Configuração própria removida. Usando o padrão do servidor.');
+                    await loadWhatsappStatus();
+                } catch (err) {
+                    alert(err.message || 'Erro ao restaurar padrão.');
+                } finally {
+                    btnWaClearEvo.disabled = false;
+                }
+            });
+        }
     }
 
     function renderWhatsappInstances(data) {
         if (!waInstancesList) return;
         waInstances = Array.isArray(data?.instances) ? data.instances : [];
         const hasConnecting = waInstances.some(i => i.status === 'connecting');
+
+        if (data?.evolutionConfig) {
+            if (waEvoUrlInput && !waEvoUrlInput.matches(':focus')) {
+                waEvoUrlInput.value = data.evolutionConfig.baseUrl || '';
+            }
+            if (waEvoKeyInput && data.evolutionConfig.hasApiKey) {
+                waEvoKeyInput.placeholder = '•••••••• (API Key salva — digite para alterar)';
+            } else if (waEvoKeyInput) {
+                waEvoKeyInput.placeholder = 'API Key da Evolution';
+            }
+            if (waEvoStatusBadge) {
+                waEvoStatusBadge.textContent = data.evolutionConfig.isCustom
+                    ? `IP Próprio: ${data.evolutionConfig.baseUrl}`
+                    : (data.evolutionConfig.serverDefaultConfigured ? 'Padrão do servidor' : 'Não configurado');
+                waEvoStatusBadge.style.color = data.evolutionConfig.isCustom ? '#22c55e' : 'var(--text-secondary)';
+            }
+        }
 
         if (!hasConnecting && waPollTimer) {
             clearInterval(waPollTimer);
@@ -2268,7 +2353,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem;">
                     <div>
                         <div style="font-weight: 700;">${inst.label}</div>
-                        <div style="font-size: 0.75rem; color: var(--text-secondary);">${roleLabel} • ${inst.dailySentCount || 0} envios hoje</div>
+                        <div style="font-size: 0.75rem; color: var(--text-secondary);">${roleLabel}${inst.phoneNumber ? ` • +${inst.phoneNumber}` : ''} • ${inst.dailySentCount || 0} envios hoje</div>
                     </div>
                     <span style="font-size: 0.75rem; font-weight: 600; color: ${statusColor};">${statusLabel}</span>
                 </div>
@@ -2795,30 +2880,86 @@ document.addEventListener('DOMContentLoaded', () => {
             btnMatchAccountsWhatsapp.disabled = true;
             btnMatchAccountsWhatsapp.textContent = 'Buscando e-mails...';
 
-            const res = await fetch('/api/whatsapp/match-accounts', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${token}`
-                },
-                body: JSON.stringify({})
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                alert(data.error || 'Erro ao vincular contas pelas conversas.');
-                return;
+            let offset = 0;
+            const limit = 8;
+            let hasMore = true;
+            let totalChecked = 0;
+            let totalMessages = 0;
+            let totalMatched = 0;
+            let totalZeroMsgs = 0;
+            const zeroMsgNames = [];
+            let totalUnregisteredEmails = 0;
+            let totalApiErrors = 0;
+            let lastApiError = '';
+            let viaInstance = 'WhatsApp Principal';
+
+            while (hasMore) {
+                const res = await fetch('/api/whatsapp/match-accounts', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify({ offset, limit })
+                });
+
+                const rawText = await res.text();
+                let data = {};
+                try {
+                    data = rawText ? JSON.parse(rawText) : {};
+                } catch {
+                    throw new Error(`Resposta inválida do servidor (HTTP ${res.status}).`);
+                }
+
+                if (!res.ok) {
+                    alert(data.error || 'Erro ao vincular contas pelas conversas.');
+                    return;
+                }
+
+                totalChecked += Number(data.customersChecked || 0);
+                totalMessages += Number(data.messagesScanned || 0);
+                totalMatched += Number(data.matchedCount || 0);
+                totalZeroMsgs += Number(data.chatsWithZeroMessages || 0);
+                if (Array.isArray(data.zeroMessageCustomers)) {
+                    data.zeroMessageCustomers.forEach(n => {
+                        if (zeroMsgNames.length < 10 && !zeroMsgNames.includes(n)) zeroMsgNames.push(n);
+                    });
+                }
+                totalUnregisteredEmails += Number(data.unregisteredEmailsFound || 0);
+                totalApiErrors += Number(data.apiErrors || 0);
+                if (data.lastApiError) lastApiError = data.lastApiError;
+                if (data.viaInstance) viaInstance = data.viaInstance;
+
+                if (Array.isArray(data.customers)) {
+                    customers = data.customers;
+                    localStorage.setItem(LS_CUSTOMERS_KEY, JSON.stringify(customers));
+                    updateUI();
+                    renderNotificationsUI();
+                }
+
+                hasMore = Boolean(data.hasMore);
+                offset = Number(data.nextOffset || 0);
+
+                if (hasMore) {
+                    const totalTarget = Number(data.totalCustomers || totalChecked);
+                    btnMatchAccountsWhatsapp.textContent = `Buscando (${totalChecked}/${totalTarget})...`;
+                }
             }
 
-            if (Array.isArray(data.customers)) {
-                customers = data.customers;
-                localStorage.setItem('streaming_customers', JSON.stringify(customers));
-                updateUI();
-                renderNotificationsUI();
+            let summary = `Vinculação concluída (${viaInstance}): ${totalChecked} cliente(s) verificado(s), ${totalMessages} mensagem(ns) lida(s), ${totalMatched} conta(s) vinculada(s) automaticamente.`;
+            if (totalZeroMsgs > 0) {
+                const namesList = zeroMsgNames.length > 0 ? ` (${zeroMsgNames.join(', ')})` : '';
+                summary += `\n\n${totalZeroMsgs} cliente(s) retornaram 0 mensagens${namesList}.`;
             }
-
-            alert(`Vinculação concluída (${data.viaInstance || 'WhatsApp Principal'}): ${data.customersChecked || 0} cliente(s) verificado(s), ${data.messagesScanned || 0} mensagem(ns) lida(s), ${data.matchedCount || 0} conta(s) vinculada(s) automaticamente.`);
+            if (totalUnregisteredEmails > 0 && totalMatched === 0) {
+                summary += `\n\nForam encontrados ${totalUnregisteredEmails} e-mail(s) nas conversas, mas nenhum corresponde aos e-mails cadastrados em "Contas e Telas".`;
+            }
+            if (totalApiErrors > 0) {
+                summary += `\n\nAviso: ${totalApiErrors} erro(s) ao consultar a Evolution API (${lastApiError || 'erro desconhecido'}).`;
+            }
+            alert(summary);
         } catch (e) {
-            alert('Erro ao vincular contas pelo WhatsApp.');
+            alert(e?.message || 'Erro ao vincular contas pelo WhatsApp.');
         } finally {
             btnMatchAccountsWhatsapp.disabled = false;
             btnMatchAccountsWhatsapp.innerHTML = '<i data-lucide="link"></i> Vincular Contas pelo WhatsApp';

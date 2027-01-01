@@ -11,6 +11,7 @@ document.addEventListener('DOMContentLoaded', () => {
         window.location.href = '/login.html?redirect=' + encodeURIComponent(window.location.pathname);
         return;
     }
+    const LS_FINANCE_KEY = `financadia_transactions_${(username || 'default').trim().toLowerCase()}`;
 
     // --- Application State ---
     let transactions = [];
@@ -697,7 +698,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function saveTransactions() {
-        localStorage.setItem('financadia_transactions', JSON.stringify(transactions));
+        localStorage.setItem(LS_FINANCE_KEY, JSON.stringify(transactions));
         try {
             const response = await fetch('/api/finance/transactions', {
                 method: 'POST',
@@ -724,14 +725,15 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (response.ok) {
                 const dbTransactions = await response.json();
-                const localData = JSON.parse(localStorage.getItem('financadia_transactions')) || [];
-                // Auto-migrate if local server is empty but client has local data
+                const localData = JSON.parse(localStorage.getItem(LS_FINANCE_KEY)) || [];
+                // Auto-migrate only from this user's own scoped localStorage cache
                 if (dbTransactions.length === 0 && localData.length > 0) {
-                    console.log("Migrating transactions from localStorage to local server...");
+                    console.log("Migrating transactions from user localStorage to server...");
                     transactions = localData;
                     await saveTransactions();
                 } else {
                     transactions = dbTransactions;
+                    localStorage.setItem(LS_FINANCE_KEY, JSON.stringify(transactions));
                 }
             } else if (response.status === 401) {
                 handleLogout();
@@ -741,7 +743,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         } catch (e) {
             console.warn("Server offline or error. Falling back to localStorage:", e);
-            transactions = JSON.parse(localStorage.getItem('financadia_transactions')) || [];
+            transactions = JSON.parse(localStorage.getItem(LS_FINANCE_KEY)) || [];
         }
         updateUI();
     }
