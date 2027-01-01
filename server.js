@@ -965,10 +965,12 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
                 }
             );
         } else if (event.includes('labels') && event.includes('edit') && instanceName) {
-            for (const label of (Array.isArray(data) ? data : [data])) {
-                if (label?.id == null || (!label.deleted && !label.name?.trim())) continue;
+            const rawEdits = Array.isArray(data) ? data : (Array.isArray(data?.labels) ? data.labels : [data]);
+            for (const label of rawEdits) {
+                const lid = label?.id ?? label?.labelId;
+                if (lid == null || (!label.deleted && !label.name?.trim())) continue;
                 await WhatsappLabelDefinition.updateOne(
-                    { instanceName, labelId: String(label.id) },
+                    { instanceName, labelId: String(lid) },
                     { $set: { name: label.name || '', deleted: Boolean(label.deleted), receivedAt: new Date().toISOString() } },
                     { upsert: true }
                 );
@@ -978,14 +980,23 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
             for (const rawItem of rawList) {
                 const item = rawItem?.association || rawItem;
                 const jid = item?.chatId || item?.remoteJid || item?.key?.remoteJid || '';
-                const labelId = item?.labelId ?? item?.id ?? '';
                 const removed = rawItem?.type === 'remove' || item?.type === 'remove';
-                if (!jid || labelId === '') continue;
+                const itemLabelIds = [];
+                if (item?.labelId != null && item.labelId !== '') itemLabelIds.push(item.labelId);
+                else if (item?.id != null && item.id !== '') itemLabelIds.push(item.id);
+                if (Array.isArray(item?.labelIds)) itemLabelIds.push(...item.labelIds);
+                if (Array.isArray(item?.labels)) {
+                    item.labels.forEach(lb => {
+                        const val = typeof lb === 'object' && lb !== null ? (lb.id ?? lb.labelId) : lb;
+                        if (val != null && val !== '') itemLabelIds.push(val);
+                    });
+                }
+                if (!jid || itemLabelIds.length === 0) continue;
 
-                const labelKey = String(labelId);
+                const labelKeys = Array.from(new Set(itemLabelIds.map(String)));
                 const update = removed
-                    ? { $pull: { labels: labelKey }, $set: { updatedAt: new Date().toISOString() } }
-                    : { $addToSet: { labels: labelKey }, $set: { updatedAt: new Date().toISOString() } };
+                    ? { $pull: { labels: { $in: labelKeys } }, $set: { updatedAt: new Date().toISOString() } }
+                    : { $addToSet: { labels: { $each: labelKeys } }, $set: { updatedAt: new Date().toISOString() } };
                 await WhatsappChatLabel.updateOne(
                     { instanceName, remoteJid: jid },
                     update,
@@ -1096,10 +1107,16 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         if (startOffset === 0) {
             try {
                 labelsRes = await evolutionRequest(`/label/syncLabels/${instance.instanceName}`, { config: evoConfig });
+                await new Promise(r => setTimeout(r, 600));
             } catch (err) {
                 if (err.statusCode !== 404 && err.statusCode !== 405) throw err;
-                labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`, { config: evoConfig }).catch(() => []);
-                webhookWarning = 'Foram consultadas as etiquetas armazenadas na Evolution API.';
+                try {
+                    labelsRes = await evolutionRequest(`/label/syncLabels/${instance.instanceName}`, { method: 'POST', config: evoConfig });
+                    await new Promise(r => setTimeout(r, 600));
+                } catch {
+                    labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`, { config: evoConfig }).catch(() => []);
+                    webhookWarning = 'Foram consultadas as etiquetas armazenadas na Evolution API.';
+                }
             }
             if (!Array.isArray(labelsRes) && !(Array.isArray(labelsRes?.labels) && labelsRes.labels.length > 0)) {
                 labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`, { config: evoConfig }).catch(() => []);
@@ -1120,6 +1137,14 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             if (lb?.id != null && lb?.name) {
                 labelNameById.set(String(lb.id), String(lb.name));
             }
+        });
+        // Also harvest inline label objects from chats in case findLabels hasn't cached a newly created list yet
+        chats.forEach(c => {
+            (Array.isArray(c.labels) ? c.labels : []).forEach(lb => {
+                if (typeof lb === 'object' && lb !== null && lb.id != null && lb.name) {
+                    labelNameById.set(String(lb.id), String(lb.name));
+                }
+            });
         });
 
         const contactsRes = await evolutionRequest(`/chat/findContacts/${instance.instanceName}`, {
@@ -1201,16 +1226,22 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             });
         }
         const storedLabelsByKey = new Map();
-        const addStoredLabels = (key, labels) => {
+        const labelUpdatedAtByKey = new Map();
+        const addStoredLabels = (key, labels, updatedAt = '') => {
             if (!key || !Array.isArray(labels) || labels.length === 0) return;
             const prev = storedLabelsByKey.get(key) || [];
             storedLabelsByKey.set(key, Array.from(new Set([...prev, ...labels])));
+            if (updatedAt) {
+                const ts = new Date(updatedAt).getTime() || 0;
+                const prevTs = labelUpdatedAtByKey.get(key) || 0;
+                if (ts > prevTs) labelUpdatedAtByKey.set(key, ts);
+            }
         };
         storedChatLabels.forEach(doc => {
             if (doc.remoteJid && Array.isArray(doc.labels) && doc.labels.length > 0) {
-                addStoredLabels(doc.remoteJid, doc.labels);
+                addStoredLabels(doc.remoteJid, doc.labels, doc.updatedAt);
                 const p = normalizePhone(doc.remoteJid);
-                if (p.length >= 8) addStoredLabels(p, doc.labels);
+                if (p.length >= 8) addStoredLabels(p, doc.labels, doc.updatedAt);
             }
         });
         for (const contact of contactsList) {
@@ -1257,11 +1288,20 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         // so we don't scan 1000+ old phonebook entries that have no conversation.
         const seenJids = new Set();
         const combinedChats = [];
-        const sortedChats = [...chats].sort((a, b) => {
-            const ta = Number(a.conversationTimestamp || 0) || new Date(a.updatedAt || 0).getTime() || 0;
-            const tb = Number(b.conversationTimestamp || 0) || new Date(b.updatedAt || 0).getTime() || 0;
-            return tb - ta;
-        });
+        const getActivityTimestamp = (c) => {
+            const jid = c.remoteJid || c.id || '';
+            const p = normalizePhone(c.phoneNumber || c.remoteJidAlt || jid);
+            const msgTs = (Number(c.conversationTimestamp || 0) * (Number(c.conversationTimestamp || 0) < 1e12 ? 1000 : 1))
+                || new Date(c.updatedAt || 0).getTime()
+                || 0;
+            const lblTs = Math.max(
+                labelUpdatedAtByKey.get(jid) || 0,
+                p.length >= 8 ? (labelUpdatedAtByKey.get(p) || 0) : 0
+            );
+            return Math.max(msgTs, lblTs);
+        };
+
+        const sortedChats = [...chats].sort((a, b) => getActivityTimestamp(b) - getActivityTimestamp(a));
 
         sortedChats.forEach(c => {
             const jid = c.remoteJid || c.id || '';
@@ -1294,10 +1334,13 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                     pushName: contactNameByJid.get(jid) || '',
                     name: savedNameByJid.get(jid) || contactNameByJid.get(jid) || '',
                     phoneNumber: phoneByJid.get(jid) || '',
+                    updatedAt: doc.updatedAt || '',
                     labels: doc.labels
                 });
             }
         });
+
+        combinedChats.sort((a, b) => getActivityTimestamp(b) - getActivityTimestamp(a));
 
         const baseCandidates = combinedChats;
 
