@@ -1649,13 +1649,11 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
         const accountsList = Array.isArray(accDoc?.data) ? accDoc.data : [];
         const customersList = Array.isArray(custDoc?.data) ? custDoc.data : [];
 
-        if (accountsList.length === 0) {
-            return res.status(400).json({ error: 'Cadastre ou importe suas contas em "Contas e Telas" primeiro.' });
-        }
         if (customersList.length === 0) {
             return res.json({
                 success: true,
                 matchedCount: 0,
+                createdAccountsCount: 0,
                 customersChecked: 0,
                 totalCustomers: 0,
                 nextOffset: 0,
@@ -1665,7 +1663,8 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                 apiErrors: 0,
                 lastApiError: '',
                 viaInstance: instance.label || instance.instanceName,
-                customers: []
+                customers: [],
+                accounts: accountsList
             });
         }
 
@@ -1789,14 +1788,45 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
         const hasMore = nextOffset < targetCustomers.length;
 
         let matchedCount = 0;
+        let createdAccountsCount = 0;
         let messagesScanned = 0;
         let chatsWithZeroMessages = 0;
         const zeroMessageCustomers = [];
-        let unregisteredEmailsFound = 0;
         let apiErrors = 0;
         let lastApiError = '';
 
         const updatesByCustomerId = new Map();
+        const newlyCreatedAccounts = [];
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const defaultExpiryIso = addDaysIso(todayIso, 30);
+
+        const inferPlatformFromCustomer = (cust) => {
+            const subs = Array.isArray(cust?.subscriptions) ? cust.subscriptions : [];
+            const unlinkedSub = subs.find(s => !s.accountId && s.streamingService) || subs[0];
+            const rawSvc = String(unlinkedSub?.streamingService || cust?.streamingService || '').trim();
+            const lower = rawSvc.toLowerCase();
+            let platform = 'Outra';
+            if (lower.includes('netflix')) platform = 'Netflix';
+            else if (lower.includes('prime')) platform = 'Prime Video';
+            else if (lower.includes('disney')) platform = 'Disney+';
+            else if (lower.includes('hbo') || lower.includes('max')) platform = 'Max';
+            else if (lower.includes('paramount')) platform = 'Paramount+';
+            else if (lower.includes('spotify')) platform = 'Spotify';
+            else if (lower.includes('youtube')) platform = 'Youtube';
+            else if (lower.includes('claro')) platform = 'Claro TV';
+            else if (lower.includes('vivo')) platform = 'Vivo Play';
+            else if (lower.includes('globoplay')) platform = 'Globoplay';
+            else if (lower.includes('sky')) platform = 'Sky+';
+            else if (lower.includes('iptv')) platform = 'IPTV';
+            else if (rawSvc) platform = rawSvc;
+
+            return {
+                platform,
+                plan: String(unlinkedSub?.category || cust?.category || 'Mensal').trim() || 'Mensal',
+                activationDate: unlinkedSub?.purchaseDate || cust?.purchaseDate || todayIso,
+                expiryDate: unlinkedSub?.dueDate || cust?.dueDate || defaultExpiryIso
+            };
+        };
 
         // Scan current batch in parallel chunks of 4 to avoid overloading Evolution API
         for (let i = 0; i < batchCustomers.length; i += 4) {
@@ -1855,12 +1885,28 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                     const text = extractMessageText(m);
                     if (!text) return;
 
-                    // 1. E-mail
+                    // 1. E-mail (vincula conta existente ou cria automaticamente em Contas e Telas)
                     const emails = text.match(emailRegex) || [];
                     emails.forEach(em => {
-                        const hit = accountByEmail.get(em.toLowerCase());
-                        if (hit) addMatchedAccount(hit);
-                        else unregisteredEmailsFound++;
+                        const emLower = em.toLowerCase();
+                        let hit = accountByEmail.get(emLower);
+                        if (!hit) {
+                            const inferred = inferPlatformFromCustomer(cust);
+                            hit = {
+                                id: Date.now() + newlyCreatedAccounts.length + Math.floor(Math.random() * 1000),
+                                platform: inferred.platform,
+                                email: emLower,
+                                password: '',
+                                plan: inferred.plan,
+                                activationDate: inferred.activationDate,
+                                expiryDate: inferred.expiryDate,
+                                status: 'active'
+                            };
+                            accountByEmail.set(emLower, hit);
+                            newlyCreatedAccounts.push(hit);
+                            createdAccountsCount++;
+                        }
+                        addMatchedAccount(hit);
                     });
 
                     // 2. Arroba (@handle)
@@ -1891,6 +1937,26 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                     updatesByCustomerId.set(String(cust.id), foundAccounts);
                 }
             }));
+        }
+
+        let latestAccounts = accountsList;
+        if (newlyCreatedAccounts.length > 0) {
+            const freshAccDoc = await Accounts.findOne({ userId: req.userId });
+            latestAccounts = Array.isArray(freshAccDoc?.data) ? freshAccDoc.data : accountsList;
+            const existingEmails = new Set(
+                latestAccounts.map(a => String(a.email || '').trim().toLowerCase()).filter(Boolean)
+            );
+            newlyCreatedAccounts.forEach(newAcc => {
+                if (!existingEmails.has(newAcc.email)) {
+                    existingEmails.add(newAcc.email);
+                    latestAccounts.push(newAcc);
+                }
+            });
+            await Accounts.findOneAndUpdate(
+                { userId: req.userId },
+                { data: latestAccounts },
+                { upsert: true }
+            );
         }
 
         let latestCustomers = customersList;
@@ -1963,6 +2029,7 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
         res.json({
             success: true,
             matchedCount,
+            createdAccountsCount,
             customersChecked: batchCustomers.length,
             totalCustomers: targetCustomers.length,
             nextOffset,
@@ -1970,11 +2037,11 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
             messagesScanned,
             chatsWithZeroMessages,
             zeroMessageCustomers,
-            unregisteredEmailsFound,
             apiErrors,
             lastApiError,
             viaInstance: instance.label || instance.instanceName,
-            customers: matchedCount > 0 || !hasMore ? latestCustomers : undefined
+            customers: matchedCount > 0 || !hasMore ? latestCustomers : undefined,
+            accounts: createdAccountsCount > 0 || !hasMore ? latestAccounts : undefined
         });
     } catch (e) {
         console.error('WhatsApp match-accounts error:', e);

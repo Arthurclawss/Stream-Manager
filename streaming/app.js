@@ -2886,9 +2886,9 @@ document.addEventListener('DOMContentLoaded', () => {
             let totalChecked = 0;
             let totalMessages = 0;
             let totalMatched = 0;
+            let totalCreatedAccounts = 0;
             let totalZeroMsgs = 0;
             const zeroMsgNames = [];
-            let totalUnregisteredEmails = 0;
             let totalApiErrors = 0;
             let lastApiError = '';
             let viaInstance = 'WhatsApp Principal';
@@ -2919,20 +2919,29 @@ document.addEventListener('DOMContentLoaded', () => {
                 totalChecked += Number(data.customersChecked || 0);
                 totalMessages += Number(data.messagesScanned || 0);
                 totalMatched += Number(data.matchedCount || 0);
+                totalCreatedAccounts += Number(data.createdAccountsCount || 0);
                 totalZeroMsgs += Number(data.chatsWithZeroMessages || 0);
                 if (Array.isArray(data.zeroMessageCustomers)) {
                     data.zeroMessageCustomers.forEach(n => {
                         if (zeroMsgNames.length < 10 && !zeroMsgNames.includes(n)) zeroMsgNames.push(n);
                     });
                 }
-                totalUnregisteredEmails += Number(data.unregisteredEmailsFound || 0);
                 totalApiErrors += Number(data.apiErrors || 0);
                 if (data.lastApiError) lastApiError = data.lastApiError;
                 if (data.viaInstance) viaInstance = data.viaInstance;
 
+                let shouldRefreshUI = false;
+                if (Array.isArray(data.accounts)) {
+                    accounts = data.accounts;
+                    localStorage.setItem(LS_ACCOUNTS_KEY, JSON.stringify(accounts));
+                    shouldRefreshUI = true;
+                }
                 if (Array.isArray(data.customers)) {
                     customers = data.customers;
                     localStorage.setItem(LS_CUSTOMERS_KEY, JSON.stringify(customers));
+                    shouldRefreshUI = true;
+                }
+                if (shouldRefreshUI) {
                     updateUI();
                     renderNotificationsUI();
                 }
@@ -2946,13 +2955,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
-            let summary = `Vinculação concluída (${viaInstance}): ${totalChecked} cliente(s) verificado(s), ${totalMessages} mensagem(ns) lida(s), ${totalMatched} conta(s) vinculada(s) automaticamente.`;
+            let summary = `Vinculação concluída (${viaInstance}): ${totalChecked} cliente(s) verificado(s), ${totalMessages} mensagem(ns) lida(s), ${totalMatched} conta(s) vinculada(s)${totalCreatedAccounts > 0 ? ` (${totalCreatedAccounts} nova(s) criada(s) em Contas e Telas)` : ''}.`;
             if (totalZeroMsgs > 0) {
                 const namesList = zeroMsgNames.length > 0 ? ` (${zeroMsgNames.join(', ')})` : '';
                 summary += `\n\n${totalZeroMsgs} cliente(s) retornaram 0 mensagens${namesList}.`;
-            }
-            if (totalUnregisteredEmails > 0 && totalMatched === 0) {
-                summary += `\n\nForam encontrados ${totalUnregisteredEmails} e-mail(s) nas conversas, mas nenhum corresponde aos e-mails cadastrados em "Contas e Telas".`;
             }
             if (totalApiErrors > 0) {
                 summary += `\n\nAviso: ${totalApiErrors} erro(s) ao consultar a Evolution API (${lastApiError || 'erro desconhecido'}).`;
