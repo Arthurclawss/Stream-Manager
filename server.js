@@ -1782,6 +1782,62 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                 || '';
         };
 
+        const STREAMING_KEYWORDS = [
+            { platform: 'Prime Video', keywords: ['prime video', 'amazon prime', 'prime'] },
+            { platform: 'Netflix', keywords: ['netflix'] },
+            { platform: 'Disney+', keywords: ['disney+', 'disney plus', 'disney'] },
+            { platform: 'Max', keywords: ['hbo max', 'hbo', 'max'] },
+            { platform: 'Paramount+', keywords: ['paramount+', 'paramount plus', 'paramount'] },
+            { platform: 'Apple TV', keywords: ['apple tv+', 'apple tv', 'apple'] },
+            { platform: 'Crunchyroll', keywords: ['crunchyroll', 'crunchrool', 'crunchy'] },
+            { platform: 'Globoplay', keywords: ['globoplay'] },
+            { platform: 'Claro TV', keywords: ['claro tv', 'claro'] },
+            { platform: 'Vivo Play', keywords: ['vivo play', 'vivo'] },
+            { platform: 'Sky+', keywords: ['sky+', 'sky'] },
+            { platform: 'Premiere', keywords: ['premiere'] },
+            { platform: 'Telecine', keywords: ['telecine'] },
+            { platform: 'Combate', keywords: ['combate'] },
+            { platform: 'Spotify', keywords: ['spotify'] },
+            { platform: 'Youtube', keywords: ['youtube premium', 'youtube'] },
+            { platform: 'Deezer', keywords: ['deezer'] },
+            { platform: 'Canva', keywords: ['canva'] },
+            { platform: 'ChatGPT', keywords: ['chatgpt'] },
+            { platform: 'CapCut', keywords: ['capcut'] },
+            { platform: 'Duolingo', keywords: ['duolingo'] },
+            { platform: 'IPTV', keywords: ['iptv'] },
+            { platform: 'UniTV', keywords: ['unitv'] },
+            { platform: 'Viki', keywords: ['viki', 'rakuten'] },
+            { platform: 'Looke', keywords: ['looke'] },
+            { platform: 'Mubi', keywords: ['mubi'] },
+            { platform: 'YouCine', keywords: ['youcine'] },
+            { platform: 'Kocowa', keywords: ['kocowa'] },
+            { platform: 'Zapping', keywords: ['zapping'] }
+        ];
+
+        const detectStreamingAndType = (text) => {
+            const norm = normalizeMatchText(text);
+            if (!norm) return { accessType: '', platform: '', score: 0 };
+
+            let accessType = '';
+            if (/\btelas?\b/.test(norm)) accessType = 'Tela';
+            else if (/\bcontas?\b/.test(norm)) accessType = 'Conta';
+
+            let platform = '';
+            for (const entry of STREAMING_KEYWORDS) {
+                for (const kw of entry.keywords) {
+                    const escaped = escapeRegExp(normalizeMatchText(kw));
+                    if (new RegExp(`(?:^|\\b)${escaped}(?:\\b|$)`).test(norm)) {
+                        platform = entry.platform;
+                        break;
+                    }
+                }
+                if (platform) break;
+            }
+
+            const score = (accessType ? 2 : 0) + (platform ? 2 : 0);
+            return { accessType, platform, score };
+        };
+
         const targetCustomers = customersList.filter(c => normalizePhone(c.phone).length >= 8);
         const batchCustomers = targetCustomers.slice(startOffset, startOffset + batchSize);
         const nextOffset = startOffset + batchCustomers.length;
@@ -1872,6 +1928,68 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                 }
 
                 messagesScanned += rawMsgs.length;
+                const sortedMsgs = [...rawMsgs].sort((a, b) => Number(a?.messageTimestamp || 0) - Number(b?.messageTimestamp || 0));
+                const candidateHits = [];
+
+                const recordCandidate = (accOrEmail, isNewEmail, ctx) => {
+                    candidateHits.push({ accOrEmail, isNewEmail, score: ctx.score, contextPlatform: ctx.platform, contextType: ctx.accessType });
+                };
+
+                sortedMsgs.forEach((m, idx) => {
+                    const text = extractMessageText(m);
+                    if (!text) return;
+
+                    const ctxCurrent = detectStreamingAndType(text);
+                    const prevText = idx > 0 ? extractMessageText(sortedMsgs[idx - 1]) : '';
+                    const ctxPrev = prevText ? detectStreamingAndType(prevText) : { accessType: '', platform: '', score: 0 };
+                    const ctx = {
+                        accessType: ctxCurrent.accessType || ctxPrev.accessType || '',
+                        platform: ctxCurrent.platform || ctxPrev.platform || '',
+                        score: Math.max(ctxCurrent.score, ctxPrev.score, (ctxCurrent.accessType || ctxPrev.accessType ? 2 : 0) + (ctxCurrent.platform || ctxPrev.platform ? 2 : 0))
+                    };
+
+                    // 1. E-mail (vincula conta existente ou cria automaticamente em Contas e Telas)
+                    const emails = text.match(emailRegex) || [];
+                    emails.forEach(em => {
+                        const emLower = em.toLowerCase();
+                        const existing = accountByEmail.get(emLower);
+                        recordCandidate(existing || emLower, !existing, ctx);
+                    });
+
+                    // 2. Arroba (@handle)
+                    let handleMatch;
+                    handleRegex.lastIndex = 0;
+                    while ((handleMatch = handleRegex.exec(text)) !== null) {
+                        const hit = accountByHandle.get(handleMatch[1].toLowerCase());
+                        if (hit) recordCandidate(hit, false, ctx);
+                    }
+
+                    // 3. CPF
+                    const cpfs = text.match(cpfRegex) || [];
+                    cpfs.forEach(cpf => {
+                        const hit = accountByCpf.get(cpf.replace(/\D/g, ''));
+                        if (hit) recordCandidate(hit, false, ctx);
+                    });
+
+                    // 4. Link / URL
+                    const links = text.match(linkRegex) || [];
+                    links.forEach(lnk => {
+                        const hit = accountByLink.get(normalizeLink(lnk));
+                        if (hit) recordCandidate(hit, false, ctx);
+                    });
+
+                    // 5. Fallback para outros identificadores exatos no texto
+                    const textLower = text.toLowerCase();
+                    accountRawEntries.forEach(({ rawLower, acc }) => {
+                        if (rawLower.length >= 5 && textLower.includes(rawLower)) {
+                            recordCandidate(acc, false, ctx);
+                        }
+                    });
+                });
+
+                // Prioriza mensagens com "tela"/"conta" e nome do streaming antes do fallback
+                candidateHits.sort((a, b) => b.score - a.score);
+
                 const foundAccounts = [];
                 const seenAccIds = new Set();
                 const addMatchedAccount = (acc) => {
@@ -1881,56 +1999,34 @@ app.post('/api/whatsapp/match-accounts', requireAuth, async (req, res) => {
                     }
                 };
 
-                rawMsgs.forEach(m => {
-                    const text = extractMessageText(m);
-                    if (!text) return;
-
-                    // 1. E-mail (vincula conta existente ou cria automaticamente em Contas e Telas)
-                    const emails = text.match(emailRegex) || [];
-                    emails.forEach(em => {
-                        const emLower = em.toLowerCase();
-                        let hit = accountByEmail.get(emLower);
-                        if (!hit) {
-                            const inferred = inferPlatformFromCustomer(cust);
-                            hit = {
-                                id: Date.now() + newlyCreatedAccounts.length + Math.floor(Math.random() * 1000),
-                                platform: inferred.platform,
-                                email: emLower,
-                                password: '',
-                                plan: inferred.plan,
-                                activationDate: inferred.activationDate,
-                                expiryDate: inferred.expiryDate,
-                                status: 'active'
-                            };
-                            accountByEmail.set(emLower, hit);
-                            newlyCreatedAccounts.push(hit);
-                            createdAccountsCount++;
-                        }
-                        addMatchedAccount(hit);
-                    });
-
-                    // 2. Arroba (@handle)
-                    let handleMatch;
-                    handleRegex.lastIndex = 0;
-                    while ((handleMatch = handleRegex.exec(text)) !== null) {
-                        addMatchedAccount(accountByHandle.get(handleMatch[1].toLowerCase()));
+                candidateHits.forEach(item => {
+                    if (!item.isNewEmail) {
+                        addMatchedAccount(item.accOrEmail);
+                        return;
                     }
-
-                    // 3. CPF
-                    const cpfs = text.match(cpfRegex) || [];
-                    cpfs.forEach(cpf => addMatchedAccount(accountByCpf.get(cpf.replace(/\D/g, ''))));
-
-                    // 4. Link / URL
-                    const links = text.match(linkRegex) || [];
-                    links.forEach(lnk => addMatchedAccount(accountByLink.get(normalizeLink(lnk))));
-
-                    // 5. Fallback para outros identificadores exatos no texto
-                    const textLower = text.toLowerCase();
-                    accountRawEntries.forEach(({ rawLower, acc }) => {
-                        if (rawLower.length >= 5 && !seenAccIds.has(String(acc.id)) && textLower.includes(rawLower)) {
-                            addMatchedAccount(acc);
-                        }
-                    });
+                    const emLower = item.accOrEmail;
+                    let hit = accountByEmail.get(emLower);
+                    if (!hit) {
+                        const inferred = inferPlatformFromCustomer(cust);
+                        const resolvedPlatform = item.contextPlatform || inferred.platform;
+                        const resolvedPlan = item.contextType
+                            ? `${item.contextType} • ${inferred.plan}`
+                            : inferred.plan;
+                        hit = {
+                            id: Date.now() + newlyCreatedAccounts.length + Math.floor(Math.random() * 1000),
+                            platform: resolvedPlatform,
+                            email: emLower,
+                            password: '',
+                            plan: resolvedPlan,
+                            activationDate: inferred.activationDate,
+                            expiryDate: inferred.expiryDate,
+                            status: 'active'
+                        };
+                        accountByEmail.set(emLower, hit);
+                        newlyCreatedAccounts.push(hit);
+                        createdAccountsCount++;
+                    }
+                    addMatchedAccount(hit);
                 });
 
                 if (foundAccounts.length > 0) {
