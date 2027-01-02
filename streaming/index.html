@@ -346,9 +346,6 @@
                     <div style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem;">
                         <h4 style="margin: 0;">Clientes Extraídos para Revisão</h4>
                         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem;">
-                            <button type="button" id="btn-wa-recent-chats" class="btn btn-secondary" style="padding: 0.4rem 0.75rem; font-size: 0.8rem;" title="Listar conversas recentes do WhatsApp sem depender de etiquetas">
-                                <i data-lucide="message-square-plus"></i> Conversas Recentes
-                            </button>
                             <input type="text" id="wa-label-filter" placeholder="Filtrar por etiqueta (opcional)" style="padding: 0.4rem 0.65rem; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-size: 0.82rem; width: 200px;">
                             <span id="wa-suggestions-count" style="font-size: 0.85rem; color: var(--text-secondary);">0 pendentes</span>
                             <button type="button" id="btn-wa-reset-offset" class="btn btn-secondary hidden" style="padding: 0.4rem 0.7rem; font-size: 0.78rem;" title="Voltar a busca para as primeiras conversas">
@@ -764,43 +761,6 @@ Max: max1@gmail.com, max2@gmail.com" style="width: 100%; padding: 0.75rem; borde
                             <i data-lucide="send"></i> Enviar Mensagem
                         </button>
                     </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- MODAL: IMPORT RECENT WHATSAPP CHATS (NO LABEL REQUIRED) -->
-    <div id="modal-wa-recent-chats" class="modal-overlay">
-        <div class="modal-card" style="max-width: 720px;">
-            <div class="modal-header">
-                <h3>Importar Conversas Recentes do WhatsApp</h3>
-                <button class="btn-close-modal" aria-label="Fechar modal"><i data-lucide="x"></i></button>
-            </div>
-            <div style="display: flex; flex-direction: column; gap: 0.85rem;">
-                <p style="margin: 0; font-size: 0.84rem; color: var(--text-secondary);">
-                    Use esta opção se a Evolution API não sincronizar uma etiqueta nova do celular. Selecione os contatos recentes e escolha o plano para enviar à fila de revisão.
-                </p>
-                <div style="display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: center;">
-                    <input type="text" id="wa-recent-default-plan" list="plan-catalog-datalist" placeholder="Plano padrão para selecionados (ex: Prime Video (Tela))" style="flex: 1; min-width: 240px; padding: 0.5rem 0.7rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-size: 0.84rem;">
-                    <button type="button" id="btn-wa-recent-apply-plan" class="btn btn-secondary" style="padding: 0.48rem 0.75rem; font-size: 0.8rem;">Aplicar a Todos</button>
-                </div>
-                <div style="max-height: 360px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 8px;">
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th style="width: 36px;"><input type="checkbox" id="wa-recent-select-all"></th>
-                                <th>Contato</th>
-                                <th>Telefone</th>
-                                <th>Plano / Serviço</th>
-                                <th>Status</th>
-                            </tr>
-                        </thead>
-                        <tbody id="wa-recent-chats-list"></tbody>
-                    </table>
-                </div>
-                <div class="modal-footer" style="margin-top: 0.25rem;">
-                    <button type="button" class="btn btn-secondary btn-close-modal">Cancelar</button>
-                    <button type="button" id="btn-wa-recent-import" class="btn btn-primary">Enviar Selecionados para Revisão</button>
                 </div>
             </div>
         </div>
