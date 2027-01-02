@@ -1051,6 +1051,7 @@ app.post(['/api/whatsapp/webhook', '/api/whatsapp/webhook/*'], async (req, res) 
             }
         } else if (event.includes('labels') && instanceName) {
             const rawList = Array.isArray(data) ? data : (Array.isArray(data?.associations) ? data.associations : [data]);
+            let written = 0;
             for (const rawItem of rawList) {
                 const item = rawItem?.association || rawItem;
                 const jid = item?.chatId || item?.remoteJid || item?.key?.remoteJid || '';
@@ -1076,7 +1077,9 @@ app.post(['/api/whatsapp/webhook', '/api/whatsapp/webhook/*'], async (req, res) 
                     update,
                     { upsert: true }
                 );
+                written++;
             }
+            console.info('wa-label-event', { received: rawList.length, written });
         } else if (event.includes('chats') && instanceName) {
             const chats = Array.isArray(data) ? data : (Array.isArray(data.chats) ? data.chats : [data]);
             for (const chat of chats) {
@@ -1220,6 +1223,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
         }
         const syncStarted = new Date().toISOString();
+        let syncMethod = startOffset ? 'continuation' : 'GET';
         let labelsRes;
         if (startOffset === 0) {
             try {
@@ -1228,9 +1232,11 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             } catch (err) {
                 if (err.statusCode !== 404 && err.statusCode !== 405) throw err;
                 try {
+                    syncMethod = 'POST';
                     labelsRes = await evolutionRequest(`/label/syncLabels/${instance.instanceName}`, { method: 'POST', config: evoConfig });
                     await new Promise(r => setTimeout(r, 600));
-                } catch {
+                } catch (err) {
+                    syncMethod = 'cached-' + (err.statusCode || 'unreachable');
                     labelsRes = await evolutionRequest(`/label/findLabels/${instance.instanceName}`, { config: evoConfig }).catch(() => []);
                     webhookWarning += ' A Evolution não confirmou a sincronização das etiquetas com o celular. A busca usou os dados disponíveis na API e os eventos já recebidos. Verifique a versão da Evolution e a entrega do webhook se faltar um cliente.';
                 }
@@ -1298,6 +1304,14 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             }
         }
         const hasLabelData = c => (Array.isArray(c.labels) && c.labels.length > 0) || (Array.isArray(c.labelIds) && c.labelIds.length > 0);
+        if (startOffset === 0) {
+            console.info('wa-label-sources ' + JSON.stringify({
+                syncMethod, catalog: apiLabels.length, chats: chats.length,
+                labeledChats: chats.filter(hasLabelData).length,
+                labeledContacts: contactsList.filter(hasLabelData).length,
+                cachedLinks: storedChatLabels.filter(chat => chat.labels?.length).length
+            }));
+        }
         if (storedChatLabels.length === 0 && !chats.some(hasLabelData) && !contactsList.some(hasLabelData) && startOffset === 0) {
             return res.status(409).json({
                 error: ['Nenhuma associação de etiqueta foi encontrada nas conversas, na agenda ou nos eventos recebidos deste WhatsApp.', webhookWarning].filter(Boolean).join(' ')
@@ -1466,6 +1480,8 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
 
         let createdCount = 0;
         let chatsWithLabels = 0;
+        let alreadyPending = 0;
+        let alreadyRegistered = 0;
 
         // Resolve @lid phones and message pushNames in parallel chunks of 8
         const preparedChats = [];
@@ -1560,11 +1576,13 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 if (pending) {
                     if (resolvedPhone) pending.phone = resolvedPhone;
                     if (cleanName) pending.name = cleanName;
+                    alreadyPending++;
                     if (pending.isModified()) await pending.save();
                     continue;
                 }
                 const existingSvcs = phoneKey ? existingCustomerServicesByPhone.get(phoneKey) : null;
                 if (existingSvcs && existingSvcs.has(String(sub.streamingService || '').trim().toLowerCase())) {
+                    alreadyRegistered++;
                     continue;
                 }
 
@@ -1588,6 +1606,10 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         }
 
         const pending = await WhatsappSuggestion.find({ userId: req.userId, status: 'pending' }).sort({ createdAt: -1 });
+        console.info('wa-label-result ' + JSON.stringify({
+            checked: directChats.length, eligible: filteredChats.length, added: createdCount,
+            alreadyPending, alreadyRegistered, filterApplied: Boolean(cleanLabelFilter)
+        }));
         res.json({
             success: true,
             added: createdCount,
