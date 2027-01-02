@@ -105,6 +105,8 @@ const WhatsappInstanceSchema = new mongoose.Schema({
     qrCode: { type: String, default: '' },
     dailySentCount: { type: Number, default: 0 },
     dailySentDate: { type: String, default: '' },
+    lastWebhookEvent: { type: String, default: '' },
+    lastWebhookAt: { type: String, default: '' },
     createdAt: { type: String, default: () => new Date().toISOString() },
     updatedAt: { type: String, default: () => new Date().toISOString() }
 });
@@ -979,18 +981,25 @@ app.post('/api/whatsapp/resync', requireAuth, async (req, res) => {
     }
 });
 
-// 4. Evolution API Webhook receiver
-app.post('/api/whatsapp/webhook', async (req, res) => {
+// 4. Evolution API Webhook receiver (supports both /api/whatsapp/webhook and /api/whatsapp/webhook/:eventPath)
+app.post(['/api/whatsapp/webhook', '/api/whatsapp/webhook/*'], async (req, res) => {
     const expectedSecret = process.env.EVOLUTION_WEBHOOK_SECRET;
     if (expectedSecret && req.query.secret !== expectedSecret && req.headers['x-webhook-secret'] !== expectedSecret) {
         return res.status(403).json({ error: 'Invalid webhook secret.' });
     }
 
-    const event = (req.body?.event || '').toLowerCase();
-    const instanceName = req.body?.instance || '';
+    const pathSuffix = req.path.replace(/^\/api\/whatsapp\/webhook\/?/, '');
+    const event = (req.body?.event || pathSuffix || '').toLowerCase();
+    const instanceName = req.body?.instance || req.body?.data?.instance || '';
     const data = req.body?.data || {};
 
     try {
+        if (instanceName && event) {
+            await WhatsappInstance.updateOne(
+                { instanceName },
+                { $set: { lastWebhookEvent: event, lastWebhookAt: new Date().toISOString() } }
+            ).catch(() => {});
+        }
         if (event.includes('connection') && instanceName) {
             const state = data.state || data?.instance?.state;
             if (!['open', 'connecting', 'close', 'closed', 'disconnected'].includes(state)) {
@@ -1672,7 +1681,10 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             labelSync: startOffset === 0 ? {
                 apiLabels,
                 edits: editedLabels.filter(label => label.receivedAt >= syncStarted).length,
-                links: storedChatLabels.filter(chat => chat.updatedAt >= syncStarted).length
+                links: storedChatLabels.filter(chat => chat.updatedAt >= syncStarted).length,
+                storedLinksTotal: storedChatLabels.length,
+                lastWebhookEvent: instance.lastWebhookEvent || '',
+                lastWebhookAt: instance.lastWebhookAt || ''
             } : null,
             knownLabels: [...new Set([...labelNameById.values()].filter(Boolean))],
             associatedLabels: [...new Set(baseCandidates.flatMap(resolveChatLabels))],

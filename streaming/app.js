@@ -2479,8 +2479,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 totalAdded += (data.added || 0);
                 webhookWarning = data.webhookWarning || webhookWarning;
                 if (data.labelSync) {
-                    const { apiLabels, edits, links } = data.labelSync;
-                    syncReport = `Catálogo da Evolution: ${apiLabels.join(', ') || 'vazio'}.\nAtualizações recebidas por webhook no primeiro lote: ${edits} etiquetas e ${links} conversas.`;
+                    const { apiLabels, edits, links, storedLinksTotal, lastWebhookEvent, lastWebhookAt } = data.labelSync;
+                    const whInfo = lastWebhookEvent
+                        ? `Último webhook: ${lastWebhookEvent} (${new Date(lastWebhookAt).toLocaleTimeString('pt-BR')}).`
+                        : 'Nenhum webhook recebido ainda nesta instância.';
+                    syncReport = `Catálogo da Evolution: ${apiLabels.join(', ') || 'vazio'}.\nAtualizações por webhook: ${edits} etiquetas, ${links} recentes (${storedLinksTotal || 0} salvas). ${whInfo}`;
                 }
                 totalChecked += (data.chatsChecked || 0);
                 totalWithMsgs += (data.chatsWithMessages || 0);
