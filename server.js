@@ -1069,6 +1069,25 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
         if (startOffset === 0) {
             // Clean up old pending suggestions created from deleted/unnamed labels (streaming = only digits)
             await WhatsappSuggestion.deleteMany({ userId: req.userId, status: 'pending', streamingService: { $regex: /^\d+$/ } }).catch(() => {});
+
+            // Clean up any duplicate pending suggestions for the same phone + streamingService across different dates
+            const existingPending = await WhatsappSuggestion.find({ userId: req.userId, status: 'pending' }).sort({ createdAt: 1 }).lean();
+            const seenPendingKeys = new Set();
+            const dupIds = [];
+            for (const s of existingPending) {
+                const p = normalizePhone(s.phone);
+                const pKey = p.length >= 8 ? p.slice(-8) : p;
+                const svcKey = String(s.streamingService || '').trim().toLowerCase();
+                const key = `${pKey}::${svcKey}`;
+                if (seenPendingKeys.has(key)) {
+                    dupIds.push(s.id);
+                } else {
+                    seenPendingKeys.add(key);
+                }
+            }
+            if (dupIds.length > 0) {
+                await WhatsappSuggestion.deleteMany({ userId: req.userId, id: { $in: dupIds } }).catch(() => {});
+            }
         }
         if (!instance || instance.status !== 'connected') {
             return res.status(400).json({ error: instance?.status === 'connecting'
@@ -1353,7 +1372,7 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             return true;
         });
 
-        const todayIso = new Date().toISOString().slice(0, 10);
+        const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
         const defaultDueIso = addDaysIso(todayIso, 30);
         const scanLimit = 25;
         const directChats = filteredChats.slice(startOffset, startOffset + scanLimit);
@@ -1549,16 +1568,26 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                 }];
 
             for (const sub of subs) {
-                const pendingExists = await WhatsappSuggestion.findOne({
-                    userId: req.userId,
-                    phone: resolvedPhone,
-                    streamingService: sub.streamingService,
-                    purchaseDate: sub.purchaseDate,
-                    status: 'pending'
-                });
+                const phoneKey = resolvedPhone.length >= 8 ? resolvedPhone.slice(-8) : '';
+                const pendingQuery = phoneKey
+                    ? {
+                        userId: req.userId,
+                        streamingService: sub.streamingService,
+                        status: 'pending',
+                        $or: [
+                            { phone: resolvedPhone },
+                            { phone: { $regex: new RegExp(`${escapeRegExp(phoneKey)}$`) } }
+                        ]
+                    }
+                    : {
+                        userId: req.userId,
+                        phone: resolvedPhone,
+                        streamingService: sub.streamingService,
+                        status: 'pending'
+                    };
+                const pendingExists = await WhatsappSuggestion.findOne(pendingQuery);
                 if (pendingExists) continue;
 
-                const phoneKey = resolvedPhone.length >= 8 ? resolvedPhone.slice(-8) : '';
                 const existingSvcs = phoneKey ? existingCustomerServicesByPhone.get(phoneKey) : null;
                 if (existingSvcs && existingSvcs.has(String(sub.streamingService || '').trim().toLowerCase())) {
                     continue;
