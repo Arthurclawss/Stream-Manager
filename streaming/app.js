@@ -89,11 +89,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const waSuggestionsTableList = document.getElementById('wa-suggestions-table-list');
     const waSuggestionsEmpty = document.getElementById('wa-suggestions-empty');
     const waSuggestionsCount = document.getElementById('wa-suggestions-count');
-    const waEvoUrlInput = document.getElementById('wa-evo-url');
-    const waEvoKeyInput = document.getElementById('wa-evo-key');
-    const btnWaSaveEvo = document.getElementById('btn-wa-save-evo');
-    const btnWaClearEvo = document.getElementById('btn-wa-clear-evo');
-    const waEvoStatusBadge = document.getElementById('wa-evo-status-badge');
     let waInstances = [];
     let waPollTimer = null;
     let waSyncOffset = 0;
@@ -2244,85 +2239,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert('Busca reiniciada! O próximo clique em "Extrair Clientes" começará das conversas mais recentes.');
             });
         }
-        if (btnWaSaveEvo) {
-            btnWaSaveEvo.addEventListener('click', async () => {
-                const evolutionApiUrl = String(waEvoUrlInput?.value || '').trim();
-                const evolutionApiKey = String(waEvoKeyInput?.value || '').trim();
-                if (!evolutionApiUrl) {
-                    alert('Informe a URL/IP da Evolution API (ou clique em "Usar Padrão").');
-                    return;
-                }
-                const payload = { evolutionApiUrl };
-                if (evolutionApiKey) payload.evolutionApiKey = evolutionApiKey;
-                try {
-                    btnWaSaveEvo.disabled = true;
-                    const res = await fetch('/api/settings', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${token}`
-                        },
-                        body: JSON.stringify(payload)
-                    });
-                    const data = await res.json();
-                    if (!res.ok) throw new Error(data.error || 'Erro ao salvar servidor.');
-                    if (waEvoKeyInput) waEvoKeyInput.value = '';
-                    alert('Servidor Evolution API salvo para esta conta!');
-                    await loadWhatsappStatus();
-                } catch (err) {
-                    alert(err.message || 'Erro ao salvar servidor Evolution API.');
-                } finally {
-                    btnWaSaveEvo.disabled = false;
-                }
-            });
-        }
-        if (btnWaClearEvo) {
-            btnWaClearEvo.addEventListener('click', async () => {
-                try {
-                    btnWaClearEvo.disabled = true;
-                    const res = await fetch('/api/settings', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${token}`
-                        },
-                        body: JSON.stringify({ evolutionApiUrl: '', evolutionApiKey: '' })
-                    });
-                    if (!res.ok) throw new Error('Erro ao limpar configuração.');
-                    if (waEvoUrlInput) waEvoUrlInput.value = '';
-                    if (waEvoKeyInput) waEvoKeyInput.value = '';
-                    alert('Configuração própria removida. Usando o padrão do servidor.');
-                    await loadWhatsappStatus();
-                } catch (err) {
-                    alert(err.message || 'Erro ao restaurar padrão.');
-                } finally {
-                    btnWaClearEvo.disabled = false;
-                }
-            });
-        }
     }
 
     function renderWhatsappInstances(data) {
         if (!waInstancesList) return;
         waInstances = Array.isArray(data?.instances) ? data.instances : [];
         const hasConnecting = waInstances.some(i => i.status === 'connecting');
-
-        if (data?.evolutionConfig) {
-            if (waEvoUrlInput && !waEvoUrlInput.matches(':focus')) {
-                waEvoUrlInput.value = data.evolutionConfig.baseUrl || '';
-            }
-            if (waEvoKeyInput && data.evolutionConfig.hasApiKey) {
-                waEvoKeyInput.placeholder = '•••••••• (API Key salva — digite para alterar)';
-            } else if (waEvoKeyInput) {
-                waEvoKeyInput.placeholder = 'API Key da Evolution';
-            }
-            if (waEvoStatusBadge) {
-                waEvoStatusBadge.textContent = data.evolutionConfig.isCustom
-                    ? `IP Próprio: ${data.evolutionConfig.baseUrl}`
-                    : (data.evolutionConfig.serverDefaultConfigured ? 'Padrão do servidor' : 'Não configurado');
-                waEvoStatusBadge.style.color = data.evolutionConfig.isCustom ? '#22c55e' : 'var(--text-secondary)';
-            }
-        }
 
         if (!hasConnecting && waPollTimer) {
             clearInterval(waPollTimer);
