@@ -2289,6 +2289,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         <button type="button" class="btn btn-primary btn-inst-sync" style="padding: 0.4rem 0.75rem; font-size: 0.8rem;">
                             <i data-lucide="refresh-cw"></i> Extrair Clientes
                         </button>
+                        <button type="button" class="btn btn-secondary btn-inst-resync" style="padding: 0.4rem 0.75rem; font-size: 0.8rem;" title="Reinicia a sessão na Evolution sem desconectar para puxar novas etiquetas/clientes">
+                            <i data-lucide="rotate-cw"></i> Ressincronizar
+                        </button>
                         <button type="button" class="btn btn-secondary btn-inst-disconnect" style="padding: 0.4rem 0.75rem; font-size: 0.8rem;">
                             Desconectar
                         </button>
@@ -2305,6 +2308,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const btnSync = card.querySelector('.btn-inst-sync');
             if (btnSync) btnSync.addEventListener('click', () => syncWhatsapp(inst.id, btnSync));
+
+            const btnResync = card.querySelector('.btn-inst-resync');
+            if (btnResync) btnResync.addEventListener('click', () => resyncWhatsapp(inst.id, btnResync));
 
             const btnDisc = card.querySelector('.btn-inst-disconnect');
             if (btnDisc) btnDisc.addEventListener('click', () => disconnectWhatsapp(inst.id));
@@ -2362,6 +2368,38 @@ document.addEventListener('DOMContentLoaded', () => {
             alert('Erro ao iniciar conexão com o WhatsApp.');
         } finally {
             btnWaConnect.disabled = false;
+        }
+    }
+
+    async function resyncWhatsapp(instanceId, btnEl) {
+        try {
+            if (btnEl) {
+                btnEl.disabled = true;
+                btnEl.textContent = 'Ressincronizando...';
+            }
+            const res = await fetch('/api/whatsapp/resync', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({ instanceId })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                alert(data.error || 'Erro ao ressincronizar WhatsApp.');
+                return;
+            }
+            await loadWhatsappStatus();
+            alert('Sessão ressincronizada sem desconectar! Aguarde 3–5 segundos e clique em "Extrair Clientes".');
+        } catch (e) {
+            alert('Erro ao ressincronizar WhatsApp.');
+        } finally {
+            if (btnEl) {
+                btnEl.disabled = false;
+                btnEl.innerHTML = '<i data-lucide="rotate-cw"></i> Ressincronizar';
+                if (window.lucide) lucide.createIcons();
+            }
         }
     }
 

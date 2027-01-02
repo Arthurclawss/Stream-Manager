@@ -951,6 +951,34 @@ app.delete('/api/whatsapp/instances/:id', requireAuth, async (req, res) => {
     }
 });
 
+// 3c. Force-restart/resync a WhatsApp instance without logging out (pulls fresh labels/chats without re-scanning QR)
+app.post('/api/whatsapp/resync', requireAuth, async (req, res) => {
+    const { instanceId } = req.body || {};
+    try {
+        const evoConfig = await getEvolutionConfigForUser(req.userId);
+        const query = instanceId ? { id: instanceId, userId: req.userId } : { userId: req.userId, status: 'connected' };
+        const instance = await WhatsappInstance.findOne(query);
+        if (!instance) {
+            return res.status(404).json({ error: 'Instância não encontrada.' });
+        }
+        try {
+            await evolutionRequest(`/instance/restart/${instance.instanceName}`, { method: 'POST', config: evoConfig });
+        } catch (err) {
+            if (err.statusCode === 404 || err.statusCode === 405) {
+                await evolutionRequest(`/instance/restart/${instance.instanceName}`, { method: 'PUT', config: evoConfig });
+            } else {
+                throw err;
+            }
+        }
+        await new Promise(r => setTimeout(r, 2500));
+        await refreshInstanceState(instance, evoConfig);
+        res.json({ success: true, status: instance.status, id: instance.id });
+    } catch (e) {
+        console.error('WhatsApp resync error:', e);
+        res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao ressincronizar WhatsApp.' });
+    }
+});
+
 // 4. Evolution API Webhook receiver
 app.post('/api/whatsapp/webhook', async (req, res) => {
     const expectedSecret = process.env.EVOLUTION_WEBHOOK_SECRET;
