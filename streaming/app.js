@@ -92,6 +92,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let waInstances = [];
     let waPollTimer = null;
     let waSyncOffset = 0;
+    let waSyncInstance = '';
+    let waAfterJid = null;
     let waSyncRunning = false;
     let waSyncStopRequested = false;
 
@@ -1115,8 +1117,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (excludeId && c.id == excludeId) return false;
             const cNorm = normalizePhoneForMatch(c.phone);
             if (!cNorm) return false;
-            if (cNorm === target) return true;
-            return target.length >= 8 && cNorm.length >= 8 && cNorm.slice(-8) === target.slice(-8);
+            return cNorm === target;
         }) || null;
     }
 
@@ -2441,6 +2442,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         waSyncRunning = true;
         waSyncStopRequested = false;
+        if (waSyncInstance !== instanceId) waSyncOffset = 0;
+        waSyncInstance = instanceId;
+        if (!waSyncOffset) waAfterJid = null;
         let currentOffset = waSyncOffset;
         let totalAdded = 0;
         let totalChecked = 0;
@@ -2467,6 +2471,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     body: JSON.stringify({
                         instanceId,
                         labelFilter: waLabelFilter ? waLabelFilter.value.trim() : '',
+                        afterJid: waAfterJid,
                         offset: currentOffset
                     })
                 });
@@ -2476,6 +2481,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     break;
                 }
 
+                waAfterJid = data.afterJid;
                 totalAdded += (data.added || 0);
                 webhookWarning = data.webhookWarning || webhookWarning;
                 if (data.labelSync) {
@@ -2548,7 +2554,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const cleanPhone = String(item.phone || '').replace(/\D/g, '');
             const rawName = String(item.name || '').trim();
             const safeName = invalidNames.includes(rawName.toLowerCase()) ? '' : rawName;
-            const key = cleanPhone ? `p_${cleanPhone}` : (safeName ? `n_${safeName.toLowerCase()}` : `id_${item.id}`);
+            const key = cleanPhone ? `p_${cleanPhone}` : (item.sourceJid ? `jid_${encodeURIComponent(item.sourceInstance)}_${encodeURIComponent(item.sourceJid)}` : `id_${item.id}`);
 
             if (!groupMap.has(key)) {
                 const g = { key, name: safeName, phone: cleanPhone, items: [] };
@@ -2625,6 +2631,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         const nameVal = tr.querySelector('.wa-edit-name').value.trim();
                         const phoneVal = tr.querySelector('.wa-edit-phone').value.trim().replace(/\D/g, '');
 
+                        if (!phoneVal) return alert('Informe o WhatsApp do cliente antes de aprovar.');
                         const itemsPayload = groupRows.map(r => ({
                             id: r.dataset.suggestionId,
                             name: nameVal,
@@ -2745,6 +2752,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 };
             });
 
+            if (items.some(item => !item.phone)) return alert('Preencha os números ausentes antes de aprovar todos.');
             items.forEach(payload => {
                 const newSub = {
                     id: `sub_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
