@@ -850,7 +850,20 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
         if (webhookUrl) {
             const secret = process.env.EVOLUTION_WEBHOOK_SECRET || '';
             const fullWebhookUrl = secret ? `${webhookUrl}?secret=${encodeURIComponent(secret)}` : webhookUrl;
+            const events = ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT'];
             await evolutionRequest(`/webhook/set/${instanceName}`, {
+                method: 'POST',
+                config: evoConfig,
+                body: {
+                    webhook: {
+                        enabled: true,
+                        url: fullWebhookUrl,
+                        byEvents: false,
+                        base64: false,
+                        events
+                    }
+                }
+            }).catch(() => evolutionRequest(`/webhook/set/${instanceName}`, {
                 method: 'POST',
                 config: evoConfig,
                 body: {
@@ -859,10 +872,10 @@ app.post('/api/whatsapp/connect', requireAuth, async (req, res) => {
                         url: fullWebhookUrl,
                         webhookByEvents: false,
                         webhookBase64: false,
-                        events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
+                        events
                     }
                 }
-            }).catch(err => console.warn('Webhook set warning:', err.message));
+            })).catch(err => console.warn('Webhook set warning:', err.message));
         }
 
         const resolvedId = instance?.id || crypto.randomUUID();
@@ -1104,7 +1117,20 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
             if (webhookUrl) {
                 const secret = process.env.EVOLUTION_WEBHOOK_SECRET || '';
                 const fullWebhookUrl = secret ? `${webhookUrl}?secret=${encodeURIComponent(secret)}` : webhookUrl;
+                const events = ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT'];
                 await evolutionRequest(`/webhook/set/${instance.instanceName}`, {
+                    method: 'POST',
+                    config: evoConfig,
+                    body: {
+                        webhook: {
+                            enabled: true,
+                            url: fullWebhookUrl,
+                            byEvents: false,
+                            base64: false,
+                            events
+                        }
+                    }
+                }).catch(() => evolutionRequest(`/webhook/set/${instance.instanceName}`, {
                     method: 'POST',
                     config: evoConfig,
                     body: {
@@ -1113,10 +1139,10 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
                             url: fullWebhookUrl,
                             webhookByEvents: false,
                             webhookBase64: false,
-                            events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'LABELS_ASSOCIATION', 'LABELS_EDIT']
+                            events
                         }
                     }
-                }).catch(() => {
+                })).catch(() => {
                     webhookWarning = 'Não foi possível confirmar o recebimento de novas alterações de etiquetas. Tente extrair novamente com a sessão atual.';
                 });
             }
