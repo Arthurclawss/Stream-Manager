@@ -1701,6 +1701,158 @@ app.post('/api/whatsapp/sync', requireAuth, async (req, res) => {
     }
 });
 
+// 6b. List most recent WhatsApp direct chats (fallback when Evolution doesn't sync new labels)
+app.post('/api/whatsapp/recent-chats', requireAuth, async (req, res) => {
+    try {
+        const evoConfig = await getEvolutionConfigForUser(req.userId);
+        const { instanceId, limit = 25 } = req.body || {};
+        const maxChats = Math.min(50, Math.max(5, parseInt(limit, 10) || 25));
+
+        const instance = instanceId
+            ? await WhatsappInstance.findOne({ id: instanceId, userId: req.userId })
+            : (await WhatsappInstance.findOne({ userId: req.userId, status: 'connected', role: 'main' })
+                || await WhatsappInstance.findOne({ userId: req.userId, status: 'connected' }));
+
+        if (instance) await refreshInstanceState(instance, evoConfig);
+        if (!instance || instance.status !== 'connected') {
+            return res.status(400).json({ error: 'Nenhuma sessão de WhatsApp conectada.' });
+        }
+
+        const [chatsRes, contactsRes, contactMetas, custDoc, pendingList] = await Promise.all([
+            evolutionRequest(`/chat/findChats/${instance.instanceName}`, { method: 'POST', config: evoConfig, body: {} }),
+            evolutionRequest(`/chat/findContacts/${instance.instanceName}`, { method: 'POST', config: evoConfig, body: {} }).catch(() => []),
+            WhatsappContactMeta.find({ instanceName: instance.instanceName }).lean(),
+            Customers.findOne({ userId: req.userId }).lean(),
+            WhatsappSuggestion.find({ userId: req.userId, status: 'pending' }).lean()
+        ]);
+
+        const chats = Array.isArray(chatsRes) ? chatsRes : (chatsRes?.chats || []);
+        const contactsList = Array.isArray(contactsRes) ? contactsRes : (contactsRes?.contacts || []);
+
+        const nameByKey = new Map();
+        const phoneByJid = new Map();
+        contactsList.forEach(ct => {
+            const jid = ct.remoteJid || ct.id || '';
+            const lid = ct.lid || '';
+            const name = (ct.name || ct.pushName || ct.verifiedName || '').trim();
+            const realPhone = normalizePhone(ct.phoneNumber || ct.remoteJidAlt || '');
+            if (jid && isValidPersonName(name)) nameByKey.set(jid, name);
+            if (lid && isValidPersonName(name)) nameByKey.set(lid, name);
+            if (jid && realPhone) phoneByJid.set(jid, realPhone);
+        });
+        contactMetas.forEach(meta => {
+            if (meta.remoteJid && meta.realPhone) phoneByJid.set(meta.remoteJid, meta.realPhone);
+            if (meta.remoteJid && isValidPersonName(meta.displayName)) nameByKey.set(meta.remoteJid, meta.displayName);
+        });
+
+        const existingCustPhones = new Set();
+        (Array.isArray(custDoc?.data) ? custDoc.data : []).forEach(c => {
+            const p = normalizePhone(c.phone);
+            if (p.length >= 8) existingCustPhones.add(p.slice(-8));
+        });
+        const pendingPhones = new Set();
+        pendingList.forEach(s => {
+            const p = normalizePhone(s.phone);
+            if (p.length >= 8) pendingPhones.add(p.slice(-8));
+        });
+
+        const directChats = chats
+            .filter(c => {
+                const jid = c.remoteJid || c.id || '';
+                return (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && jid !== 'status@broadcast';
+            })
+            .sort((a, b) => {
+                const ta = (Number(a.conversationTimestamp || 0) * (Number(a.conversationTimestamp || 0) < 1e12 ? 1000 : 1)) || new Date(a.updatedAt || 0).getTime() || 0;
+                const tb = (Number(b.conversationTimestamp || 0) * (Number(b.conversationTimestamp || 0) < 1e12 ? 1000 : 1)) || new Date(b.updatedAt || 0).getTime() || 0;
+                return tb - ta;
+            })
+            .slice(0, maxChats);
+
+        const result = directChats.map(c => {
+            const jid = c.remoteJid || c.id || '';
+            const alt = c.lastMessage?.key?.remoteJidAlt || c.lastMessage?.key?.senderPn || '';
+            const phone = normalizePhone(
+                c.phoneNumber
+                || c.remoteJidAlt
+                || (alt && !alt.endsWith('@lid') ? alt : '')
+                || phoneByJid.get(jid)
+                || jid
+            );
+            const lastMsgPush = !c.lastMessage?.key?.fromMe ? c.lastMessage?.pushName : '';
+            const rawName = [nameByKey.get(jid), c.name, c.pushName, lastMsgPush].find(isValidPersonName) || '';
+            const ts = (Number(c.conversationTimestamp || 0) * (Number(c.conversationTimestamp || 0) < 1e12 ? 1000 : 1)) || new Date(c.updatedAt || 0).getTime() || 0;
+            const suffix = phone.length >= 8 ? phone.slice(-8) : '';
+            return {
+                jid,
+                name: String(rawName).trim(),
+                phone,
+                lastActivity: ts ? new Date(ts).toISOString() : '',
+                alreadyCustomer: suffix ? existingCustPhones.has(suffix) : false,
+                alreadyPending: suffix ? pendingPhones.has(suffix) : false
+            };
+        });
+
+        res.json({ success: true, chats: result, viaInstance: instance.label || instance.instanceName });
+    } catch (e) {
+        console.error('WhatsApp recent-chats error:', e);
+        res.status(e.statusCode || 500).json({ error: e.message || 'Erro ao buscar conversas recentes.' });
+    }
+});
+
+// 6c. Import selected recent chats into pending suggestions
+app.post('/api/whatsapp/recent-chats/import', requireAuth, async (req, res) => {
+    try {
+        const items = Array.isArray(req.body?.items) ? req.body.items : [];
+        if (items.length === 0) {
+            return res.status(400).json({ error: 'Selecione pelo menos um contato.' });
+        }
+
+        const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+        let added = 0;
+
+        for (const item of items) {
+            const phone = normalizePhone(item?.phone);
+            if (!phone) continue;
+            const cleanName = isValidPersonName(item?.name) ? String(item.name).trim() : '';
+            const rawService = String(item?.streamingService || '').trim();
+            const catalogMatch = matchCatalogPlan(rawService);
+            const days = catalogMatch ? catalogMatch.days : 30;
+            const category = days === 365 ? 'Anual (365d)' : days === 180 ? 'Semestral (180d)' : days === 90 ? 'Trimestral (90d)' : 'Mensal (30d)';
+            const streamingService = catalogMatch ? catalogMatch.name : (rawService || 'Netflix Premium 4K (Tela)');
+
+            const phoneKey = phone.length >= 8 ? phone.slice(-8) : '';
+            const exists = await WhatsappSuggestion.findOne({
+                userId: req.userId,
+                streamingService,
+                status: 'pending',
+                ...(phoneKey ? { phone: { $regex: new RegExp(`${escapeRegExp(phoneKey)}$`) } } : { phone })
+            });
+            if (exists) continue;
+
+            await WhatsappSuggestion.create({
+                id: crypto.randomUUID(),
+                userId: req.userId,
+                name: cleanName,
+                phone,
+                streamingService,
+                category,
+                planValue: catalogMatch ? catalogMatch.price : 0,
+                purchaseDate: todayIso,
+                dueDate: addDaysIso(todayIso, days),
+                status: 'pending',
+                createdAt: new Date().toISOString()
+            });
+            added++;
+        }
+
+        const pending = await WhatsappSuggestion.find({ userId: req.userId, status: 'pending' }).sort({ createdAt: -1 });
+        res.json({ success: true, added, suggestions: pending });
+    } catch (e) {
+        console.error('WhatsApp recent-chats import error:', e);
+        res.status(500).json({ error: 'Erro ao importar conversas selecionadas.' });
+    }
+});
+
 // 7b. Approve all pending suggestions in batch
 app.post('/api/whatsapp/suggestions/approve-all', requireAuth, async (req, res) => {
     try {
